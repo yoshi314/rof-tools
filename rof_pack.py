@@ -8,7 +8,7 @@ usage: rof_pack.py ARCHIVE --extract DIR [--type KIND...] [--normal-only]
        rof_pack.py ARCHIVE --find KIND...     search the whole archive for files of these kinds
        rof_pack.py --identify PATH...         tell the kind of files that are already extracted, and which script reads them
        rof_pack.py --types                    explain the kinds of files
-       ... --names models.csv                 with --extract, --find or --identify: also show whom a model shows
+       ... --names models.csv                 with --extract, --find or --identify: also show what a model shows
 Without ENTRY_ID, --extract always unpacks and writes DIR/ENTRY_ID/... for each entry. Files that are already there are kept, so
 you can stop it and run it again to continue. --normal-only leaves out the high-resolution versions in 0001.bin.
 With --unpack, SLZ data is decompressed and packages found inside it are opened too.
@@ -17,7 +17,7 @@ package (some sounds) is written as DIR/ENTRY_ID.bin. Many entries have several 
 written to DIR, the others to DIR/part0001, DIR/part0002... The archive is never modified.
 
 --extract also writes DIR/files.csv: path, kind, size, scripts and name of every extracted file in DIR, those of earlier runs too.
-The name (character or enemy) is only known for models, and needs --names with the models.csv that rof_tables.py writes.
+The name (character, enemy, weapon or map) is only known for models, and needs --names with the models.csv that rof_tables.py writes.
 Without --names, the names of an older files.csv are kept.
 --identify prints the same for files and folders. Both go by the first bytes, then by the type number in the name.
 
@@ -402,22 +402,33 @@ COLUMNS = ['file', 'kind', 'size', 'scripts', 'name']
 
 
 def read_names(path):
-    """{file id: name} from the models.csv of rof_tables.py"""
+    """{(file id, is it a map): name} from the models.csv of rof_tables.py"""
     names = {}
     with open(path, newline='', encoding='utf-8-sig') as f:
         r = csv.DictReader(f)
         if not {'id', 'name', 'what'} <= set(r.fieldnames or ()):
             sys.exit(f'error: {path} is not a models.csv of rof_tables.py')
         for x in r:
-            i = int(x['id'], 16)
-            names[i] = '; '.join(filter(None, [names.get(i), ('part of ' if x['what'] == 'part' else '') + x['name']]))
+            i = int(x['id'], 16), x['what'] == 'map'
+            name = 'part of ' + x['name'] if x['what'] == 'part' else 'map %d%s' % (i[0] & 0xFFFF, x['name'] and ': ' + x['name']) if i[1] else x['name']
+            names[i] = '; '.join(filter(None, [names.get(i), name]))
     return names
 
 
+def is_map(path):
+    """Whether a model file is a map. 20000 to 20999 are the numbers of battle maps and of people; people lie in a folder _20000000_."""
+    *_, above, name = '/', *path.split('/')
+    m, folder = NAME.fullmatch(name), above[4:14]
+    if not m or not m[2]:
+        return False
+    high, low = divmod(int(m[2], 16), 0x10000)
+    return folder == '_40000000_' or folder not in ('_20000000_', '_00040000_') and (high == 1 and 20000 <= low < 21000 or 2 <= high <= 5 and 0 < low < 1000)
+
+
 def name_of(path, kind, names):
-    """Whom a model shows; the id is in the file name"""
+    """What a model shows; the id is in the file name"""
     m = NAME.fullmatch(path.rsplit('/', 1)[-1]) if kind == 'model' else None
-    return names.get(int(m[2], 16), '') if m and m[2] else ''
+    return names.get((int(m[2], 16), is_map(path)), '') if m and m[2] else ''
 
 
 def identify(path):
@@ -465,6 +476,7 @@ def write_listing(out, names=None):
             with open(name, newline='', encoding='utf-8') as f:
                 old = {x['file']: x['name'] for x in csv.DictReader(f)}
     n = bad = 0
+    top = os.path.abspath(out).replace(os.sep, '/')
     try:
         with open(name + '.tmp', 'w', newline='', encoding='utf-8') as f:
             w = csv.writer(f, lineterminator='\n')
@@ -477,7 +489,7 @@ def write_listing(out, names=None):
                     print(f'error: {x}', file=sys.stderr)
                     continue
                 p = os.path.relpath(p, out).replace(os.sep, '/')
-                w.writerow([p, kind, size, tools, old.get(p, '') if names is None else name_of(p, kind, names)])
+                w.writerow([p, kind, size, tools, old.get(p, '') if names is None else name_of(top + '/' + p, kind, names)])
                 n += 1
         os.replace(name + '.tmp', name)
     except OSError as x:                                          # for example a full disk
@@ -502,7 +514,7 @@ def show_identity(paths, names):
                 bad += 1
                 print(f'error: {x}', file=sys.stderr)
                 continue
-            who = name_of(p.replace(os.sep, '/'), kind, names)
+            who = name_of(os.path.abspath(p).replace(os.sep, '/'), kind, names)
             print('%-12s %10d  %-28s %s%s' % (kind, size, tools or '-', p, who and '  ' + who))
             count[kind] += 1
     print('%d files%s' % (sum(count.values()), ': ' + ', '.join(f'{n} {k}' for k, n in count.most_common()) if count else ''), file=sys.stderr)
@@ -583,7 +595,7 @@ def main():
     ap.add_argument('--normal-only', action='store_true', help='with --extract and no ENTRY_ID: without the high-resolution versions')
     ap.add_argument('--identify', metavar='PATH', nargs='+', help='files or folders that are already extracted')
     ap.add_argument('--types', action='store_true')
-    ap.add_argument('--names', metavar='CSV', help='models.csv of rof_tables.py: show whom each model shows')
+    ap.add_argument('--names', metavar='CSV', help='models.csv of rof_tables.py: show what each model shows')
     a = ap.parse_args()
     if a.types:
         return show_types()

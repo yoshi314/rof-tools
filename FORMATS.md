@@ -532,4 +532,5 @@ The flags of the bonuses are at 0xBC to 0xC0 of the hit (penetration, stun, full
 Penetration adds direction + 8, hyper damage takes all 16. Stun is bit 4 at 0xEC of the state object, its time at 0x28; the 90 comes from `3/0` row 5, 0x0C. Charge cancel calls 0x141500560,
 which clears the list of targets with their charge. `3/24` 0x40 float factor for knockdown, 0x4C float chance for full scratch, 0x2A u8 1: a hit on the body does not stun.
 
-`3/13`, characters, 36 bytes: row number = character number, 0x14 alphabetical places. People get their model from scripts: command 0x32 has the model in argument 1 and the character in argument 16 (0 = none). Model files with the numbers 2 to 190 are maps.
+`3/13`, characters, 36 bytes: row number = character number, 0x14 alphabetical places. People get their model from scripts: command 0x32 has the model in argument 1 and the character in argument 16 (0 = none). Model files of maps: folder type 40000000 (2 to 190 and some test maps), and 20000 to 20999 (battle maps) if the file is not in a folder of type 20000000, where the same numbers are people; a few maps have more files with
+0x20000 to 0x50000 + number. The place name is text 5287 + number. Items: `1/3` 0x10 -> `1/11` 0x08, or `1/3` 0x08 -> `1/9` 0x04 (if its byte 0x0C is not 1), give a row of `1/1`, where 0x04 is the model.

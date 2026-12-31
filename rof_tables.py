@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write the game's tables (items, recipes, enemies, battles, characters and raw numbers) from entry 20 of 0000.bin as .csv files,
-and models.csv: which character or enemy each model file shows (rof_pack.py --names reads it).
+and models.csv: which character, enemy, weapon or map each model file shows (rof_pack.py --names reads it).
 
 usage: rof_tables.py 0000.bin OUTDIR [--lang en]
 """
@@ -107,9 +107,10 @@ CREATE, MODEL, WHO = 0x32, 1, 16                    # the script command that ma
 
 
 def created(job):
-    """{(model number, character)} of every model that the scripts of one entry make"""
+    """{(model number, character)} of every model that the scripts of one entry make, and {(file id, None)} of its maps"""
     found = set()
     def save(path, typ, head, e):
+        if P.kind_of(typ, head) == 'model' and P.is_map(path): found.add((int(path[-12:-4], 16), None))
         if head[:4] != b'SNC-': return
         try: steps = rof_script.Script(unpack(e)).steps
         except rof_script.ScriptError: return
@@ -122,8 +123,8 @@ def created(job):
 
 
 def models(T, M, archive):
-    """[model number, name of the file's id, names, what it is]. Enemies come from the tables, people from the scripts."""
-    health, sets, parts = by(T, 3, 26), by(T, 3, 24), by(T, 3, 31); whole, piece = collections.defaultdict(dict), collections.defaultdict(dict)
+    """[model number, name of the file's id, names, what it is]. Enemies and weapons come from the tables, people from the scripts."""
+    health, sets, parts = by(T, 3, 26), by(T, 3, 24), by(T, 3, 31); whole, piece = collections.defaultdict(dict), collections.defaultdict(dict); maps, people = set(), set()
     def add(D, m, who):
         name = M.get(who + CHARACTER, '').removeprefix('! ')
         if m and name and name != 'Unused': D[m][name] = 1
@@ -134,8 +135,20 @@ def models(T, M, archive):
             if h: add(piece, u32(h, 4), u32(r, 8))
     with multiprocessing.Pool(min(4, os.cpu_count() or 1), P.quiet) as pool:
         for found in pool.imap(created, P.all_entries(archive, True)[0], 8):
-            for m, who in sorted(found): add(whole, m, who)
-    return [[m, '%08x' % (m + 0x10000), ' / '.join(D[m]), what] for m in sorted(whole.keys() | piece.keys()) for D, what in ((whole, 'body'), (piece, 'part')) if m in D]
+            for m, who in found:
+                if who is None: maps.add(m)
+                else: people.add((m, who))
+    for m, who in sorted(people): add(whole, m, who)
+    guns, used, shapes, shots = by(T, 1, 11), by(T, 1, 9), by(T, 1, 1), by(T, 3, 35); things = {'weapon': collections.defaultdict(dict), 'item': collections.defaultdict(dict)}
+    for r in rows(T[1, 3]):
+        g, w = guns.get(u32(r, 0x10)), used.get(u32(r, 8)); name = M.get(u32(r, 0) + ITEM, '')
+        s = shapes.get(u32(g, 8) if g else u32(w, 4) if w and w[0xC] != 1 else 0); h = shots.get(u32(s, 0x10)) if s else None
+        if s and u32(s, 4) and name and '(d)' not in name: things['weapon' if g or h and i32(h, 8) > 0 else 'item'][u32(s, 4)][name] = 1     # (d) is for debugging
+    place = {}
+    for i in maps:
+        name = M.get((i & 0xFFFF) + PLACE, '').removeprefix('! '); place[i] = '' if 'Hang' in name else name       # a note of the developers
+    return [[i & 0xFFFF, '%08x' % i, place[i], 'map'] for i in sorted(maps)] + [[m, '%08x' % (m + 0x10000), ' / '.join(D[m]), what] for m in sorted(whole.keys() | piece.keys() | things['weapon'].keys() | things['item'].keys())
+                    for D, what in ((whole, 'body'), (piece, 'part'), *((things[k], k) for k in things)) if m in D]
 
 
 def enemies(T, M):
@@ -248,7 +261,7 @@ def main():
         R = rows(b) if (k, i) not in TEXTS else None
         if R: raw(os.path.join(d, '%d_%02d.csv' % (k, i)), R); n += 1
         else: other.append('%d_%02d' % (k, i))
-    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d battles, %d characters, %d models with a name and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(B), len(H), len({r[0] for r in N}), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
+    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d battles, %d characters, %d models with a name, %d maps and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(B), len(H), len({r[1] for r in N if r[3] != 'map'}), sum(r[3] == 'map' for r in N), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
 
 
 if __name__ == '__main__':

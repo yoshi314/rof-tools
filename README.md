@@ -66,9 +66,9 @@ python3 rof_pack.py --identify out/scripts
 
 `--identify` takes files and folders and prints the same information. It looks at the contents, so most files can also be moved or renamed.
 
-### Whom does a model show?
+### What does a model show?
 
-`rof_tables.py` writes `models.csv`, a list of the model files with the names of the characters and enemies. With `--names`, the pack script puts these names
+`rof_tables.py` writes `models.csv`, a list of the model files with the names of characters, enemies, weapons, items and maps. With `--names`, the pack script puts these names
 into `files.csv`, and also behind the files that `--find` and `--identify` print:
 
 ```sh
@@ -82,7 +82,10 @@ Then for example `grep "Assault Wolf" out/22005/files.csv` finds the model. To a
 
 - One model can have several names: 5071 is used by all kinds of R-Commando. `part of` marks weapons, armour and other loose parts of an enemy.
 - Enemies come from the tables; people and heroes come from the scripts that put them on a map or in a scene.
-- Models without a name are mostly maps, things and pieces of people (hair, clothes). A few characters are missing too, because no script gives their number.
+- Maps are shown as `map 131: Cranktown: Guild`, or only `map 20` if the game has no name for the place. Numbers from 20000 are battle maps; often many have the same name.
+  A map and a person can have the same number: 20008 is a map in Lucia and Sullivan. The folder tells them apart (people are in a folder with `_20000000_`), so do not move the files out of their folders.
+- Weapons and items have the names of all items that look like this. Weapons of enemies are marked `part of`.
+- Models without a name are mostly things and pieces of people (hair, clothes). A few characters are missing too, because no script gives their number.
 
 The largest kinds, in GB without and with the high-resolution versions: models 10 and 107, text 6 and 11 (it includes the fonts),
 textures 1.5 and 7, sounds 2 and 3.
