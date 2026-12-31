@@ -42,6 +42,11 @@ A material (`mats`) has its surface settings at these places: byte 0x14 mixing (
 1 both, 2 back only, used for a second layer of hair), bit 0 of byte 0x3C cuts holes where the texture's alpha is low, 0x50 colour (4 floats). The meaning
 comes from comparing about 1,600 map materials with their textures and names, not from the program. The limit for the holes is not known; the export uses 0.5.
 
+An image record (`imgX`) has at 0x20 the format (10 bits) and at 0x24 the flags. If bits 16 to 18 of the flags hold 1, 2 or 3, the colours are stored as sRGB:
+the program (0x1403b379b) then asks the graphics card for the sRGB version of the format, and the card makes the colours darker when it reads them. Only the value 2
+occurs, in 120 textures of `0000.bin` (mostly maps) and 8 or more of `0001.bin`. Among those is the high-resolution texture of Zephyr's hands; the normal
+one is stored without the flag. The export and the viewer do this conversion for PNG and `.glb`; a `.dds` file gets the sRGB format number instead.
+
 Axes are left-handed; X is mirrored on export. A blend shape stores 20 bytes per vertex: position change
 (4 half floats, the 4th only repeats a base value), normal change, unused, tangent change (each 10:10:10 bits, /511).
 

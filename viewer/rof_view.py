@@ -10,7 +10,7 @@ Files are converted when you click them. Only cutscenes are written to disk, bec
 which is looked for next to the scripts if --archive does not tell where it is. The names come from files.csv; --names reads them from the
 models.csv of rof_tables.py instead. Needs numpy, and Pillow for textures.
 """
-import argparse, collections, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
+import argparse, collections, concurrent.futures, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -53,6 +53,8 @@ class Library:
         self.items, self.sets = [], collections.defaultdict(list)       # sets: (entry, number) -> [animation]
         self.motions = []                                              # [(path, motion, number, size)]
         self.clothes = collections.defaultdict(list)                   # entry -> [texture file]
+        self.script_entries = {}                                       # script id -> archive entry
+        self.lines, self.reading = None, threading.Lock()              # subtitles of the scenes, once they were asked for
         self.cast = {}                                                 # (script id, number of the scene) -> heroes in it
         self.garments = {}                                             # (entry, number of the file in it) -> file with clothes or glasses
         self.sprites = {}                                              # folder -> file that tells where small pictures lie
@@ -74,6 +76,7 @@ class Library:
                     if kind == 'script':
                         if (i := rof_scene.script_id(p)) is not None:
                             self.scripts.setdefault(i, path)
+                            self.script_entries.setdefault(i, entry)
                         continue
                     if kind in ('texture', 'model') and entry % LARGE == COSTUMES:
                         self.garments[entry, int(q[1]) if (q := PART.search(p)) else 0] = path
@@ -131,7 +134,7 @@ class Library:
 
     # ---- cutscenes ----
     def read_scenes(self):
-        """Fill self.scenes with (script id, number of the scene, title, seconds, who is in it), and self.speakers with
+        """Fill self.scenes with (script id, number of the scene, title, seconds, who is in it, file of the script, its archive entry or 0), and self.speakers with
         {number of a voice: (model of the speaker or None, scene)}. Takes a few seconds."""
         try:
             maps, who, out = {}, {}, []
@@ -150,13 +153,37 @@ class Library:
                     models = [int(x[6:], 16) for w in s.objects() if (x := s.names.get(w, '')).startswith('model ')]
                     people = dict.fromkeys(who[m & 0xFFFF] for m in models if m >> 16 == 0 and m in who)
                     self.cast[script, n] = {h for h, m in enumerate(rof_tables.HERO_MODELS) if m[0] in models}
-                    out.append((script, n, maps.get(script) or 'map %d' % script, s.length / 60, ', '.join(people)))
+                    out.append((script, n, maps.get(script) or 'map %d' % script, s.length / 60, ', '.join(people), path, self.script_entries[script]))
                     for x in s.lines:
                         name = s.names.get((x.args[1].kind, x.args[1].value), '')
                         self.speakers.setdefault(x.args[3].value & 0xFFFFFFFF, (int(name[6:], 16) if name.startswith('model ') else None, f'{out[-1][2]} · scene {n}'))
             self.scenes = out
         finally:
             self.scenes_read.set()
+
+    def subtitles(self, archive):
+        """{place of a scene: [(language, seconds, text)]} in all languages. Takes a few seconds the first time."""
+        with self.reading:
+            if self.lines is None:
+                if not os.path.isfile(archive):
+                    raise ValueError(f'the archive {archive} is not there. Start the viewer with --archive')
+                place, scripts = {s[:2]: n for n, s in enumerate(self.scenes)}, sorted({s[0] for s in self.scenes})
+                ids = {i: {i + rof_scene.text_file(l) for l in LANGS} for i in scripts}
+                try:
+                    texts = rof_pack.fetch(archive, (), (), texts=set().union(*ids.values())) if ids else {}
+                except SystemExit as x:                                # it is not an archive, or a part of it is missing
+                    raise ValueError(str(x))
+                jobs = []
+                for i in scripts:
+                    with open(self.scripts[i], 'rb') as f:
+                        jobs.append((i, f.read(), {('text', k): texts['text', k] for k in ids[i] if ('text', k) in texts}))
+                out = collections.defaultdict(list)
+                with concurrent.futures.ProcessPoolExecutor(max(1, min(4, (os.cpu_count() or 1) // 2)), initializer=rof_pack.quiet) as pool:
+                    for i, lines in zip(scripts, pool.map(rof_scene.script_subtitles, jobs)):
+                        for n, *line in lines:
+                            out[place[i, n]].append(line)
+                self.lines = dict(out)
+            return self.lines
 
     # ---- voices ----
     @functools.cached_property
@@ -636,14 +663,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api(self, part, wear, high=False):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
+        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'subtitles': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
         if wear and not (what in ('model', 'info', 'pictures', 'picture', 'save') and WEAR.fullmatch(wear) or what in ('scene', 'film') and ITEMS.fullmatch(wear)):
             return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
         more = (wear, self.server.studio.archive) if wear else ()
-        if what in ('scenes', 'scene', 'film'):
+        if what in ('scenes', 'subtitles', 'scene', 'film'):
             return self.scene(wear, high, what, *numbers)
         fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'icon': ('picture',), 'icons': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
         if numbers and not (numbers[0] < len(L.items) and L.items[numbers[0]].kind in fits):
@@ -691,6 +718,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         L.scenes_read.wait()
         if what == 'scenes':
             return self.answer(200, 'application/json', json.dumps({'scenes': L.scenes, 'scripts': len(L.scripts)}).encode())
+        if what == 'subtitles':
+            return self.answer(200, 'application/json', json.dumps(list(L.subtitles(studio.archive).items()), ensure_ascii=False).encode())
         if n >= len(L.scenes) or japanese > 1 or file > 1 + len(LANGS):
             return self.answer(404, 'text/plain', b'not found')
         wear = L.scene_clothes(n, wear, high, studio.archive)

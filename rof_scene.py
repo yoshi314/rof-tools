@@ -533,14 +533,15 @@ def text_file(language):
     """What to add to the id of a script for the id of its text in this language. Six languages share one file."""
     return max(0, rof_text.LANGS.index(language) - 5) << 20
 
-def add_subtitles(S, files, script, languages, english):
-    """Fill S.subtitles ({language: [(start frame, end frame, text)]}). english: the voices are English, which moves some subtitles."""
+def add_subtitles(S, files, script, languages, english, read=None):
+    """Fill S.subtitles ({language: [(start frame, end frame, text)]}). english: the voices are English, which moves some subtitles.
+    read: a dictionary that lets the other scenes of a script share its texts."""
     if script is None: return ['no subtitles: the name of the script file does not tell its id']
-    say = []; read = {}; glyphs = rof_text.load_glyphs()
+    say = []; read = {} if read is None else read; glyphs = None
     for l in languages:
         i = script + text_file(l)
         if i not in read:
-            read[i] = None
+            read[i] = None; glyphs = glyphs or rof_text.load_glyphs()
             try: read[i] = rof_text.Text(files['text', i], glyphs) if ('text', i) in files else None
             except rof_text.TextError as e: say.append('text %08x cannot be read: %s' % (i, e)); continue
             if read[i] is None: say.append('no text %08x' % i)
@@ -559,6 +560,14 @@ def add_subtitles(S, files, script, languages, english):
         if bad: say.append('%s: %d unknown characters in the subtitles' % (l, bad))
         S.subtitles[l] = sorted(out, key=lambda t: t[:2])
     return say
+
+def script_subtitles(job):
+    """All subtitles of a script: [(number of the scene, language, start in seconds, text)]. job: (id, data of the script, its texts for add_subtitles)"""
+    script, b, files = job; out = []; read = {}
+    for n, S in enumerate(scenes(Script(b)), 1):
+        add_subtitles(S, files, script, rof_text.LANGS, True, read)
+        out += [(n, l, round(a / 60, 2), t) for l, L in S.subtitles.items() for a, _, t in L]
+    return out
 
 def write_srt(lines, out, fps):
     def clock(t): ms = max(0, round(t / fps * 1000)); return '%02d:%02d:%02d,%03d' % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)

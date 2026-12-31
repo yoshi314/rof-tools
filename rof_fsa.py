@@ -445,6 +445,8 @@ def write_mtl(F, out, folder, also=()):
 # game format code: (name in the game, DXGI format)
 FORMATS = {0x03: ('R5G6B5', 85), 0x06: ('A4R4G4B4', 115), 0x08: ('A8R8G8B8', 28), 0x0D: ('RGBA16F', 10), 0x10: ('BC1', 71), 0x12: ('BC2', 74),
            0x14: ('BC3', 77), 0x15: ('BC5', 83), 0x18: ('BC4', 80), 0x2D: ('BC6H', 95), 0x2E: ('BC7', 98)}
+SRGB = {0x08: 29, 0x10: 72, 0x12: 75, 0x14: 78, 0x2E: 99}      # the same formats, but the graphics card makes the colours linear (darker)
+LINEAR = [round(255 * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4)) for x in (i / 255 for i in range(256))]
 Image = collections.namedtuple('Image', 'mip face fmt flags width height guid')
 
 class Texture:
@@ -458,19 +460,29 @@ class Texture:
     # Judged from what the images look like, not from code:
     is_normal = property(lambda s: s.flags & 0x400 != 0 and s.flags & 0xFF != 0)
 
+    # The game's loader (0x1403b379b) does this for 1 to 3 in the lowest three bits of the second byte:
+    is_srgb = property(lambda s: 1 <= (s.flags >> 8 & 7) <= 3 and s.fmt in SRGB)
+
     def pixels(self, i): return self.F.data(self.F.addr[i.guid])
 
-    def dds(self):
+    def dds(self, plain=False):
+        """The file as DDS. plain: do not mark sRGB colours (they are stored the same way)."""
         cube = self.faces == 6
         if self.fmt not in FORMATS: raise FsaError('image format 0x%x is not supported' % self.fmt)
         head = struct.pack('<4s7I44x', b'DDS ', 124, 0x21007, self.height, self.width, 0, 1, self.mips)
         head += struct.pack('<2I4s5I', 32, 4, b'DX10', 0, 0, 0, 0, 0)
         head += struct.pack('<5I', 0x401008 if self.mips > 1 or cube else 0x1000, 0xFE00 if cube else 0, 0, 0, 0)
-        head += struct.pack('<5I', FORMATS[self.fmt][1], 3, 4 if cube else 0, 1, 0)
+        head += struct.pack('<5I', SRGB[self.fmt] if self.is_srgb and not plain else FORMATS[self.fmt][1], 3, 4 if cube else 0, 1, 0)
         return head + b''.join(self.pixels(i) for i in self.images)
 
     def png(self):
-        """The largest image (first face) as a Pillow image, or None without Pillow."""
+        """The largest image (first face) as a Pillow image, or None without Pillow. The colours are those that the game's shaders get."""
+        im = self.stored()
+        if im is None or not self.is_srgb: return im
+        if im.mode not in ('RGB', 'RGBA'): im = im.convert('RGBA')
+        return im.point(LINEAR * 3 + list(range(256)) * (im.mode == 'RGBA'))
+
+    def stored(self):
         try: from PIL import Image as Pil
         except ImportError: return None
         i = self.images[0]; raw = self.pixels(i); size = (i.width, i.height)
@@ -482,7 +494,7 @@ class Texture:
         if self.fmt == 0x0D:                                          # half floats; PNG cannot hold values above 1
             v = np.nan_to_num(np.frombuffer(raw, '<f2').astype('f4')); return Pil.frombytes('RGBA', size, (np.clip(v, 0, 1) * 255 + .5).astype('u1').tobytes())
         flat = Texture(self.F, self.key, [i._replace(face=0)])
-        im = Pil.open(io.BytesIO(flat.dds())); im.load()
+        im = Pil.open(io.BytesIO(flat.dds(plain=True))); im.load()
         return im
 
 def texture_name(key):

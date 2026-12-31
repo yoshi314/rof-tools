@@ -168,6 +168,8 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
 - Animations under "Its own" lie in the folder of the model or have its number. The others are from the same entry, or for heroes from their number range, and are shown because
   their bones fit: the lengths of the bones agree. Numbers are all the game files say about a movement.
 - Four-channel music has two recordings; the buttons switch between them.
+- "Scenes" shows the file name of each cutscene, such as `00000015_scene03`: the id of its script (the number of the map in hexadecimal), then the scene. `rof_scene.py --all` uses the same names. You can also search
+  for words from the subtitles in all nine languages, or for a "phrase in quotation marks"; a click then starts the scene at that line. The subtitles are read from `0000.bin` when you first open "Scenes".
 - "Clothes" appears beside the models of Zephyr, Leanne and Vashyron: choose an outfit (jacket, T-shirt or costume) and an item for each kind of garment, with the names from the game,
   also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices",
   and everything in "Scenes" ("chosen clothes" below a scene turns it off). Each new outfit means a new conversion of the scene, which stays in a folder `wear_...` in the folder of the scenes (often

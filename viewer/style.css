@@ -20,6 +20,7 @@ button[aria-pressed=true], li button[aria-current=true] { background: var(--mark
 ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; }
 li button { width: 100%; text-align: left; background: none; border: 0; }
 li small { display: block; color: var(--dim); }
+li small.line { color: #d9c98a; }
 li button[aria-current=true] small { color: var(--text); }
 li.head { color: var(--dim); padding: 10px 4px 3px; }
 main { flex: 1; position: relative; min-width: 0; }

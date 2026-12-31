@@ -426,10 +426,12 @@ $('wire').addEventListener('change', setWireframe);
 // The sound is the clock: pictures and subtitles follow it. A scene without sound runs by itself.
 let film = null, sceneShown = -1, gridBefore = null;
 
-async function showScene(n) {
+// at: the subtitle to start with, as { language, time, text }
+async function showScene(n, at = null) {
   const me = ++busy, japanese = $('speech').value, worn = allWorn(), wear = `?wear=${$('dressed').checked ? worn : ''}&high=${Number($('fine').checked)}`;
   clearModel();
   sceneShown = n;
+  if (at && wanted) wanted = at.language;
   $('view').hidden = document.querySelector('aside').hidden = $('sound').hidden = true;
   $('audio').pause();
   $('about').textContent = '';
@@ -482,7 +484,11 @@ async function showScene(n) {
     $('game').checked = Boolean(eye);
     say('');
     await readSubtitles();
-    if (me === busy) playFilm(true);
+    if (me !== busy) return;
+    if (at) seekFilm(Math.min(film.lines.find(l => plain(l[2]) === plain(at.text))?.[0] ?? at.time, film.length));
+    const here = items.find(i => i.kind === 'scene' && i.n === n);
+    $('about').textContent = `${here.file} · scene ${here.number} of the script ${here.path}`;
+    playFilm(true);
   } catch (e) {
     if (me === busy) { clearModel(); fail(e); }
   }
@@ -785,10 +791,38 @@ async function askScenes() {
   scenesAsked = true;
   const { scenes, scripts } = await (await get('scenes')).json();
   if (!scripts) $('list').dataset.hint = 'No scripts in these folders. Extract them too: rof_pack.py --type script';
-  scenes.forEach(([script, number, name, seconds, who], n) => items.push({ n, kind: 'scene', number, name, seconds, who, large: false, text: `${name} ${number} ${script.toString(16).padStart(8, '0')} ${who}`.toLowerCase() }));
+  scenes.forEach(([script, number, name, seconds, who, path, entry], n) => {
+    const file = `${script.toString(16).padStart(8, '0')}_scene${String(number).padStart(2, '0')}`;      // as rof_scene.py --all names it
+    items.push({ n, kind: 'scene', number, name, seconds, who, path, entry, file, lines: [], large: false, text: `${name} · scene ${number} ${file} ${entry || ''} ${who}`.toLowerCase() });
+  });
   scenesHere = true;
   showList();
+  if (scenes.length) askSubtitles();
 }
+
+// All subtitles in all languages, to search in them
+let subtitlesState = 'reading the subtitles…';
+async function askSubtitles() {
+  try {
+    const of = new Map(await (await get('subtitles')).json());
+    for (const i of items) if (i.kind === 'scene') i.lines = (of.get(i.n) ?? []).map(([language, time, text]) => ({ language, time, text, plain: plain(text) }));
+    subtitlesState = '';
+  } catch (e) { subtitlesState = 'the subtitles cannot be searched: ' + e.message; }
+  if (kind === 'scene') showList();
+}
+// For comparing: small letters, no apostrophes, simple quotation marks, one line
+function plain(text) {
+  const t = text.toLowerCase().replace(/['‘’´`]/g, '').replace(/[“”„«»]/g, '"').replace(/…/g, '...');
+  return t.replace(/\s+/g, /[\u3040-\u30ff\u4e00-\u9fff]/.test(t) ? '' : ' ').trim();       // Japanese and Chinese have no spaces between words
+}
+// The subtitles of a scene that have all words, or the phrase if it is in quotation marks; in the chosen language if possible
+function linesWith(i, query) {
+  const q = plain(query), phrase = q.length > 2 && q.startsWith('"') && q.endsWith('"') ? q.slice(1, -1).trim() : null, words = phrase ? [phrase] : q.split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const hits = i.lines.filter(l => words.every(w => l.plain.includes(w))), best = [wanted, 'en', ...LANGUAGES].find(x => hits.some(l => l.language === x));
+  return hits.filter(l => l.language === best);
+}
+const minutes = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 function showList() {
   if (kind === 'voice' && !voicesHere) {
@@ -804,18 +838,31 @@ function showList() {
     return;
   }
   const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean), large = $('large').checked;
-  const hits = items.filter(i => i.kind === kind && (kind === 'scene' || i.large === large) && words.every(w => i.text.includes(w)));
-  $('count').textContent = kind === 'scene' && $('list').dataset.hint || `${hits.length.toLocaleString('en')} ${kind === 'scene' ? 'scene' : 'file'}${hits.length === 1 ? '' : 's'}` + (hits.length > ROWS ? `, the first ${ROWS} are shown` : '');
+  const found = new Map(), all = items.filter(i => i.kind === kind && (kind === 'scene' || i.large === large)), hits = all.filter(i => words.every(w => i.text.includes(w)));
+  if (kind === 'scene' && words.length) {
+    for (const i of all) if (!hits.includes(i)) { const l = linesWith(i, $('search').value); if (l.length) found.set(i, l); }
+    hits.push(...found.keys());                    // after those with the words in their name
+  }
+  $('count').textContent = kind === 'scene' && $('list').dataset.hint || `${hits.length.toLocaleString('en')} ${kind === 'scene' ? 'scene' : 'file'}${hits.length === 1 ? '' : 's'}` + (hits.length > ROWS ? `, the first ${ROWS} are shown` : '') + (kind === 'scene' && words.length && subtitlesState ? ' · ' + subtitlesState : '');
   $('list').replaceChildren(...hits.slice(0, ROWS).map(i => {
     const where = i.entries?.slice(0, 3).join(', ') + (i.copies > 3 ? '…' : '');
-    const li = row(titleOf(i), kind === 'voice' ? i.small : kind === 'scene' ? `${Math.floor(i.seconds / 60)}:${String(Math.floor(i.seconds % 60)).padStart(2, '0')}${i.who && ' · ' + i.who}` : `${i.kind === 'model' && i.name ? i.number + ' · ' : ''}${amount(i.size)}${kind === 'picture' ? '' : ' · entry ' + where}`), b = li.firstChild;
+    const li = row(titleOf(i), kind === 'voice' ? i.small : kind === 'scene' ? `${minutes(i.seconds)}${i.who && ' · ' + i.who}` : `${i.kind === 'model' && i.name ? i.number + ' · ' : ''}${amount(i.size)}${kind === 'picture' ? '' : ' · entry ' + where}`), b = li.firstChild;
     if (kind === 'picture') { const im = new Image(); im.loading = 'lazy'; im.alt = ''; im.src = `api/thumb/${i.n}?${started}`; b.prepend(im); }
+    const lines = found.get(i);
+    if (kind === 'scene') {
+      for (const text of [`${i.file}${i.entry ? ' · entry ' + i.entry : ''}`, lines && `${minutes(lines[0].time)} “${lines[0].text.replace(/\s*\n\s*/g, ' ')}”${lines.length > 1 ? ` and ${lines.length - 1} more` : ''}`]) if (text) {
+        const s = document.createElement('small');
+        s.textContent = text;
+        b.append(s);
+      }
+      if (lines) b.lastChild.className = 'line';
+    }
     if (i === chosen) b.setAttribute('aria-current', true);
     b.addEventListener('click', () => {
       chosen = i;
       mark($('list'), b);
       document.querySelector('h1').textContent = titleOf(i);
-      ({ model: showModel, scene: showScene, picture: n => showPictures(n), voice: () => showVoice(i) }[i.kind] ?? (n => showSound(n)))(i.n);
+      ({ model: showModel, scene: n => showScene(n, lines?.[0]), picture: n => showPictures(n), voice: () => showVoice(i) }[i.kind] ?? (n => showSound(n)))(i.n);
     });
     return li;
   }));
@@ -824,6 +871,7 @@ $('search').addEventListener('input', showList);
 $('large').addEventListener('change', showList);
 for (const b of $('kinds').children) b.addEventListener('click', () => {
   kind = b.dataset.kind;
+  $('search').placeholder = kind === 'scene' ? 'Name, file or words from the subtitles' : 'Name, number or entry';
   for (const o of $('kinds').children) o.setAttribute('aria-pressed', o === b);
   showList();
 });
