@@ -458,4 +458,19 @@ or medicine and 0x04 is a row in `1/1`, as for guns. The damage of medicine is n
 are rows in `3/26`, where 0x0C is the health. The info screen (0x1415f2a20) shows the text 95325 + model, the
 health of the body times the float at 0x08 of `3/16`, and a second number from 0x141566eb0: the root of (health of body and parts / 3), at least 1. That is probably the level.
 `3/16` has 10 rows with factors from 1 to 5; a stored number from 1 to 10 picks the row, probably the difficulty.
+`3/26`, 36 bytes: 0x08 row in `3/46` (as for worn items), 0x0C health, 0x14 2 x u16 items that drop, 0x18 2 x u8 their chances in percent.
+`3/46` 0x04 is the hardness, -99 to 99; the info screen shows it plus 100, and marks the floats from 0x08 as weak (above 1) or resistant (below 1).
+
+`3/17`, weapons of enemies, 44 bytes: 0x0C row in `3/36`, 0x10 row in `3/35`, as for guns. `3/24` 0x18 (4 x u32) and `3/31` 0x0C and 0x10 are rows in it. `3/36` 0x04 is probably the range.
+`3/35` 0x04 is a row in `3/14`, 0x30 a row in `3/57`. `3/14`, 12 bytes: 0x04 above 0 for hollow-point and below 0 for metal-coated bullets, 0x08 the kind of damage (0 physical, 1 fire,
+2 ice, 3 electric, 4 poison). `3/57`, status effects: floats at 0x04 poison, 0x08 burning, 0x0C freezing, 0x10 electrocution. The function at 0x1415b11c0 multiplies the damage (0x08), the
+number of bullets and the float of `3/46` for that kind. `3/35` 0x0C is the most
+that is added at random, 0x2C the kind of hit (0 scratch, 1 direct; always that of the gun, not of the bullets). `3/36` 0x11 is the chance to hit in percent.
+
+Damage in the program: 0x141500b50 makes the amount: (0x08 + random x 0x0C) x factor of the shot x factor of the attacker (at 0xCB0 of the object; from `3/16` for enemies, and for some
+fights also `3/21` 0x04), rounded, at least 1. 0x14151f290 multiplies it by max(0, 1 - hardness x `3/14` 0x04 / 10000), by the resistance, by the `3/46` rows of active status effects, by the
+number at 0xB4 of the hit (normally 1), for machine guns by the level (`3/51` 0x0C), and mostly by a random 0.9 to 1.1. 0x14151f610 takes it from the health: scratch damage is also added
+to a second counter, and something dies only when health + counter is 0; direct damage clears the counter. Numbers are kept 0x1273 too high in memory.
+`3/51`, weapon levels, 56 bytes: 0x04 experience, 0x08 float HP break (handguns), 0x0C float damage (machine guns), 0x10 float, probably thrown items. The factor of the shot is not traced.
+
 `3/13`, characters, 36 bytes: row number = model number, 0x14 alphabetical places.

@@ -198,6 +198,18 @@ It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up t
 folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, 10 steps, probably the difficulty).
 The level is computed with the formula of the program. Negative damage belongs to medicine and probably heals. `enemies.csv` also has other
 targets, such as drums and switches. The model number is that of the model files: 5301 is `000014b5`, and the file has `000114b5`.
+`enemy_parts.csv` has the hardness, the resistances and the drops of each body and part. `x` values multiply the damage: 3 is weak, 0.5 is resistant, below 0 probably heals.
+`enemy_attacks.csv` has the attacks with their kind, damage and status effects. Which of the two drops falls when is not known.
+`weapon_levels.csv` has the experience for each weapon level and what the level multiplies.
+
+How the program computes the damage of one hit:
+
+    amount = (damage + random 0 to 1 x random extra damage) x attacker x shot
+    hit    = amount x (1 - hardness / 100 x "for soft targets" / 100) x resistance x level x random 0.9 to 1.1
+
+`attacker` is 1 for your characters and for enemies the factor that also multiplies their health (table `3/16`). `resistance` is the `x` value for the kind of damage. `level` counts only for machine guns.
+`shot` is 1 unless the attack sets it; what sets it, for example the charge, is not worked out. Status effects and worn items multiply the hit too.
+Scratch damage never kills: it moves health into a second counter. Direct damage takes health away and clears that counter.
 
 For `rof_text.py`, keep the file names that `rof_pack.py` gives, because they are used to tell the language. The game stores pictures of
 letters, not character codes, so `rof_text.py` recognises them with `rof_glyphs.txt`. A rare character can be wrong.
