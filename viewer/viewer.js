@@ -19,12 +19,19 @@ const controls = new OrbitControls(camera, renderer.domElement);
 let grid = null, model = null, nodes = [], mixer = null, action = null, clip = null, rest = [];
 let busy = 0;                                       // number of the last click; answers to older clicks are dropped
 
+let placed = null, placedFor = 1;                   // where lookAtModel put the camera, and for which width / height (1 at most)
 new ResizeObserver(() => {
   const w = $('stage').clientWidth, h = $('stage').clientHeight;
   if (!w || !h) return;
   renderer.setSize(w, h);
+  if (model && !film && placed && camera.position.distanceTo(placed) < 1e-3 * camera.position.distanceTo(controls.target)) {     // not moved yet: keep the whole model in view
+    camera.position.sub(controls.target).multiplyScalar(placedFor / Math.min(1, w / h)).add(controls.target);
+    placed.copy(camera.position);
+    placedFor = Math.min(1, w / h);
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  if (model) draw();                                // setSize empties the picture
 }).observe($('stage'));
 
 const timer = new THREE.Timer();
@@ -89,6 +96,8 @@ function lookAtModel() {
   const far = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
   controls.target.copy(ball.center);
   camera.position.copy(ball.center).add(new THREE.Vector3(.35, .2, 1).normalize().multiplyScalar(far));
+  placed = camera.position.clone();
+  placedFor = Math.min(1, camera.aspect);
   camera.near = r / 500;
   camera.far = far + r * 20;
   camera.updateProjectionMatrix();
@@ -109,7 +118,10 @@ function clearModel() {
     model.traverse(o => {
       o.geometry?.dispose();
       o.skeleton?.dispose();
-      for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.map?.source.data?.close?.(); m.dispose(); }
+      for (const m of [o.material ?? []].flat()) {
+        for (const t of [...Object.values(m), shiny.get(m)?.specularColorMap, reliefs.get(m)]) if (t?.isTexture) { t.dispose(); t.source.data?.close?.(); }
+        m.dispose();
+      }
     });
   }
   model = null;
@@ -170,6 +182,8 @@ async function putModel(n, me, stay = false) {
     rest = nodes.map(o => o && [o.position.clone(), o.quaternion.clone(), o.scale.clone(), weightsOf(o)]);
     scene.add(model);
     setWireframe();
+    setShine();
+    setRelief();
     bones = [];
     last = null;
     model.traverse(o => { if (o.isSkinnedMesh && o.skeleton.bones.length > bones.length) bones = o.skeleton.bones; });
@@ -190,6 +204,30 @@ const weightsOf = o => meshesOf(o).find(m => m.morphTargetInfluences)?.morphTarg
 
 function setWireframe() {
   model?.traverse(o => { for (const m of [o.material ?? []].flat()) m.wireframe = $('wire').checked; });
+}
+
+const reliefs = new WeakMap();                      // material -> its relief map
+function setRelief() {
+  model?.traverse(o => {
+    for (const m of [o.material ?? []].flat()) {
+      if (m.normalMap && !reliefs.has(m)) reliefs.set(m, m.normalMap);
+      const wanted = $('relief').checked ? reliefs.get(m) ?? null : null;
+      if (reliefs.has(m) && m.normalMap !== wanted) { m.normalMap = wanted; m.needsUpdate = true; }
+    }
+  });
+}
+
+// Shine off: the surface that the exports without --shine have. Relief stays.
+const DULL = { specularColorMap: null, ior: 1.5, roughness: .8 };
+const shiny = new WeakMap();                        // material -> its own values
+function setShine() {
+  model?.traverse(o => {
+    for (const m of [o.material ?? []].flat()) {
+      if (m.specularColorMap && !shiny.has(m)) shiny.set(m, { specularColorMap: m.specularColorMap, ior: m.ior, roughness: m.roughness });
+      const own = shiny.get(m), wanted = $('shine').checked ? own : DULL;
+      if (own && m.specularColorMap !== wanted.specularColorMap) { Object.assign(m, wanted); m.needsUpdate = true; }
+    }
+  });
 }
 
 // ---- clothes ----
@@ -429,6 +467,8 @@ renderer.domElement.addEventListener('dblclick', e => {
 $('reset').addEventListener('click', () => { if (model) { $('game').checked = false; lookAtModel(); } });
 $('grid').addEventListener('change', () => { if (grid) grid.visible = $('grid').checked; });
 $('wire').addEventListener('change', setWireframe);
+$('shine').addEventListener('change', setShine);
+$('relief').addEventListener('change', setRelief);
 
 // ---- cutscenes ----
 // The sound is the clock: pictures and subtitles follow it. A scene without sound runs by itself.
@@ -470,6 +510,8 @@ async function showScene(n, at = null) {
     model.traverse(o => { o.frustumCulled = false; });
     scene.add(model);
     setWireframe();
+    setShine();
+    setRelief();
     mixer = new THREE.AnimationMixer(model);
     if (gltf.animations[0]) { clip = gltf.animations[0]; action = mixer.clipAction(clip); action.play(); mixer.update(0); }
     lookAtModel();

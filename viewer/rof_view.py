@@ -280,7 +280,7 @@ class Library:
         return bool(self.cast.get(self.scenes[n][:2])) and all(map(os.path.isfile, (archive, os.path.join(os.path.dirname(os.path.abspath(archive)), '0001.bin'))))
 
     def scene_clothes(self, n, wear, high, archive):
-        """The folder for scene n with the clothes 500_612...: wear_... or, with the heroes in high resolution, high_... and the items that count:
+        """The name for scene n with the clothes 500_612...: wear_... or, with the heroes in high resolution, high_... and the items that count:
         only for the heroes in this scene, and not what they wear anyway. '' for the normal scene"""
         heroes, high = self.cast.get(self.scenes[n][:2], ()), high and self.can_be_high(n, archive)
         if not heroes or not (wear or high):
@@ -293,12 +293,13 @@ class Library:
         return '_'.join(['high' if high else 'wear', *map(str, items)]) if items else ''
 
     # ---- models ----
-    def build(self, n, wear='', archive='', relief=False):
-        """(Glb, Fsa, Body) of a model. wear: chosen clothes, see WEAR; relief: with normal maps and shine"""
+    def build(self, n, wear='', archive=''):
+        """(Glb, Fsa, Body) of a model. with relief maps and shine. wear: chosen clothes, see WEAR"""
         item = self.items[n]
         F = read(item.paths[0], rof_fsa.Fsa)
         G = rof_faa.Glb()
-        G.relief = G.shine = relief
+        G.threads = 8
+        G.relief = G.shine = True
         clothes, things = self.worn(item, wear, archive) if wear else ([], [])
         body = rof_wear.add_model(G, F, self.textures_for(F, item, clothes), [(node, read(p, rof_fsa.Fsa)) for node, p in things], any(item.number == m[2] for m in rof_tables.HERO_MODELS))
         return G, F, body
@@ -312,8 +313,8 @@ class Library:
         return F, body, G.j['nodes'], s.getvalue(), [x for x in body.missing if '@' not in x]
 
     def save(self, n, m=None, wear='', archive=''):
-        """The .glb to keep, with relief maps, shine and animation m"""
-        G, F, body = self.build(n, wear, archive, True)
+        """The .glb to keep, with animation m"""
+        G, F, body = self.build(n, wear, archive)
         if m is not None:
             rof_faa.add_animations(G, F, body, [(os.path.splitext(os.path.basename(self.motions[m][0]))[0], self.animation_file(m))])
         s = io.BytesIO()
@@ -561,9 +562,10 @@ class Studio:
         self.jobs, self.running, self.closed = {}, set(), False        # jobs: (scene, Japanese, clothes) -> {start, error}
 
     def base(self, n, japanese, wear):
-        """The files of a scene without their extension. rof_scene.py --all uses the same names. wear: from Library.scene_clothes"""
+        """The files of a scene without their extension. rof_scene.py --all uses the same names. wear: from Library.scene_clothes.
+        The folders for clothes end in _shine, because older ones hold scenes without relief and shine"""
         script, number = self.library.scenes[n][:2]
-        return os.path.join(self.folder, *(['ja'] if japanese else []), *([wear] if wear else []), '%08x_scene%02d' % (script, number))
+        return os.path.join(self.folder, *(['ja'] if japanese else []), *([wear + '_shine'] if wear else []), '%08x_scene%02d' % (script, number))
 
     def files(self, n, japanese, wear=''):
         """[.glb, .wav, subtitles in each language], None for those that do not exist"""
@@ -603,7 +605,7 @@ class Studio:
                         return
                     job['start'] = time.monotonic()
                     child = subprocess.Popen([sys.executable, rof_scene.__file__, self.library.scripts[script], '--scene', str(number), '--glb', os.path.join(tmp, os.path.basename(b) + '.glb'),
-                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS, *(['--wear', wear.partition('_')[2]] if wear else []), *(['--high'] if wear.startswith('high') else [])],
+                                              '--models', self.archive, '--relief', '--shine', '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS, *(['--wear', wear.partition('_')[2]] if wear else []), *(['--high'] if wear.startswith('high') else [])],
                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
                     self.running.add(child)
                 text = child.communicate()[0].decode('utf-8', 'replace').strip()

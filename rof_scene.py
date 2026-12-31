@@ -6,6 +6,7 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
        rof_scene.py SCRIPT --scene N --glb OUT.glb --models 0000.bin [--speech en|ja|none] [--map ID|none] [--hour 12]
                                                      [--no-effects] [--no-music] [--no-physics] [--tracks] [--subtitles LANG...|none]
                                                      [--wear ITEM,ITEM... [--high]] [--use ID=MODEL.fsa]... [--fps 60]
+                                                     [--relief] [--shine]
                                                  write the scene with its models and animations, which are read from the
                                                  archive (Blender: File > Import > glTF). Without --models: paths only.
                                                  Speech moves the mouths (default: en). OUT.wav gets all sound: speech, effects,
@@ -21,6 +22,8 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
                                                  --wear: the clothes of the heroes, as item numbers from clothes.csv (rof_tables.py writes it).
                                                  The numbers tell which hero wears them and in which outfit. --high: these heroes in high
                                                  resolution; needs 0001.bin beside 0000.bin. Everything else stays in normal resolution
+                                                 --relief: also put in the relief maps (normal maps); --shine: the highlights and how
+                                                 much each surface reflects. The files get larger
                                                  --use: take this unpacked model file for the model with this id
        rof_scene.py SCRIPT... --all DIR --models 0000.bin [the options above] [--jobs N]
        rof_scene.py --all DIR --models 0000.bin  write every scene of these scripts, or without SCRIPT of the whole archive, to DIR as
@@ -630,9 +633,9 @@ def reduce(v, tolerance):
 
 def yfov(degrees): return 2 * math.atan(math.tan(math.radians(degrees) / 2) * 9 / 16)
 
-def write_glb(S, out, fps=60.):
-    """Returns [(name, frames with keys)] and the names of missing textures."""
-    G = Glb(); J = G.j; J['asset']['generator'] = 'rof_scene.py'; J['cameras'] = []; anim = dict(name='scene %d' % S.id, samplers=[], channels=[]); info = []; clock = {}
+def write_glb(S, out, fps=60., relief=False, shine=False):
+    """relief: with normal maps; shine: with highlights. Returns [(name, frames with keys)] and the names of missing textures."""
+    G = Glb(); G.relief = relief; G.shine = shine; J = G.j; J['asset']['generator'] = 'rof_scene.py'; J['cameras'] = []; anim = dict(name='scene %d' % S.id, samplers=[], channels=[]); info = []; clock = {}
     J['materials'] = [dict(name=n, pbrMetallicRoughness=dict(baseColorFactor=c, metallicFactor=0), doubleSided=True) for n, c in (('object', [.9, .5, .1, 1]), ('path', [.1, .6, .9, 1]))]
     def mesh(name, points, index, mode, material):
         J['meshes'].append(dict(name=name, primitives=[dict(attributes=dict(POSITION=G.array(points, 'VEC3', target=34962, bounds=True)),
@@ -730,7 +733,7 @@ def export(S, glb, home, a, use, langs):
     if number is None and a.map is None and a.models: r.append('  the name of the script does not tell its map; --map ID adds it')
     say = add_actors(S, a.models, use, a.speech, number, a.hour, home if a.map in (None, 'none') else number, not a.no_effects, not a.no_music, home, langs, not a.no_physics, a.worn) if a.models else []
     for x in say: r.append('  ' + x)
-    s = io.BytesIO(); info, lost = write_glb(S, s, a.fps)
+    s = io.BytesIO(); info, lost = write_glb(S, s, a.fps, a.relief, a.shine)
     with open(glb, 'xb') as f: f.write(s.getvalue())         # never overwrites
     r.append('%s: %d frames, %.1f s' % (glb, S.frames, S.length / a.fps)); r.append('  %d cameras and objects, %d of them move' % (len(info), sum(k > 0 for _, k in info)))
     if S.sound or S.clips:
@@ -818,7 +821,7 @@ def export_all(a, use, langs):
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('files', nargs='*')
-    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--high', action='store_true'); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
+    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--relief', action='store_true'); p.add_argument('--shine', action='store_true'); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--high', action='store_true'); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
     if not a.files and not (a.all and a.models): p.error('SCRIPT is missing' + (': only --all with --models works without it' if a.all else ''))
     if a.all and (a.glb or a.scene is not None): p.error('--all writes every scene: leave out --scene and --glb')
     if a.jobs is not None and (a.jobs < 1 or not a.all): p.error('--jobs needs --all and a number from 1')
@@ -837,6 +840,7 @@ def main():
     if not 0 <= a.hour <= 24: p.error('--hour must be 0 to 24')
     if (a.map or a.hour != 12) and not a.models: p.error('--map and --hour need --models')
     if (a.no_effects or a.no_music or a.tracks or a.subtitles or a.no_physics) and not a.models: p.error('--no-effects, --no-music, --no-physics, --tracks and --subtitles need --models')
+    if (a.relief or a.shine) and not a.models: p.error('--relief and --shine need --models')
     if a.subtitles and 'none' in a.subtitles and len(a.subtitles) > 1: p.error('--subtitles: none or languages, not both')
     langs = [] if a.subtitles == ['none'] else list(dict.fromkeys(a.subtitles or ['en']))
     if a.map is not None and a.map != 'none' and not re.fullmatch('[0-9a-fA-F]{1,8}', a.map): p.error('--map needs the hexadecimal id of a map, or none')

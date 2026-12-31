@@ -24,8 +24,12 @@
   <ul id="list"></ul>
 </nav>
 <main>
-  <div id="stage"></div>
-  <div id="title"><h1>Choose a file on the left</h1><p id="about"></p></div>
+  <div id="picture">
+    <div id="stage"></div>
+    <div id="title"><h1>Choose a file on the left</h1><p id="about"></p></div>
+    <p id="subtitle" hidden></p>
+    <p id="status" role="status"></p>
+  </div>
   <div id="view" hidden>
     <button id="textures">Textures</button>
     <button id="save-model" title="Save this model with its clothes and the chosen animation, for Blender and other programs">Save as .glb</button>
@@ -35,10 +39,11 @@
     <label id="fine-label" title="Only the heroes; the rest of the scene stays as it is" hidden><input id="fine" type="checkbox"> heroes in high resolution</label>
     <label id="game-label" hidden><input id="game" type="checkbox" checked> game camera</label>
     <label id="follow-label"><input id="follow" type="checkbox" checked> follow</label>
+    <label title="Small bumps and folds that are drawn, not modelled"><input id="relief" type="checkbox" checked> relief</label>
+    <label title="Highlights and reflections. How strong they are is an estimate"><input id="shine" type="checkbox" checked> shine</label>
     <label><input id="grid" type="checkbox" checked> grid</label>
     <label><input id="wire" type="checkbox"> wireframe</label>
   </div>
-  <p id="subtitle" hidden></p>
   <div id="player" hidden>
     <button id="play">Pause</button>
     <input id="time" type="range" min="0" max="1" step="any" value="0" aria-label="Position">
@@ -60,7 +65,6 @@
     <div id="gallery-bar"><button id="back" hidden>Back to the model</button> <label id="boxes-label" hidden><input id="boxes" type="checkbox"> outline the single pictures (click one to save it)</label> <a id="icons" hidden>save all as ZIP</a></div>
     <div id="tiles"></div>
   </div>
-  <p id="status" role="status"></p>
 </main>
 <aside hidden>
   <section id="clothes" hidden>

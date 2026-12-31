@@ -215,6 +215,7 @@ def usable(track):
     return (track.target, track.role) in ((5, 4), (6, EULER), (6, 9), (7, 13))
 
 class Glb:
+    threads = 4                                               # for the textures
     relief = shine = False                                    # also put the normal maps in; the highlights and how much a surface reflects
     def __init__(self):
         self.j = dict(asset=dict(version='2.0', generator='rof_faa.py'), scene=0, scenes=[dict(nodes=[])], nodes=[], meshes=[],
@@ -241,6 +242,20 @@ WATER = dict(baseColorFactor=[.4, .4, .4, .85], metallicFactor=1, roughnessFacto
 # The film on eyes and lips: nearly black, with a sharp highlight. The colour and opacity are the game's; the smoothness is chosen for a highlight of about the same strength.
 SHINE = dict(metallicFactor=0, roughnessFactor=.24)
 
+def _rows(a, f, dtype=np.uint8):
+    """f of the picture a, a few rows at a time: large arrays of numbers would be slow"""
+    n = max(1, (1 << 16) // a.shape[1]); r = None
+    for i in range(0, len(a), n):
+        x = f(a[i:i + n])
+        if r is None: r = np.empty((len(a),) + x.shape[1:], dtype)
+        r[i:i + n] = x
+    return r
+
+def _upright(v):
+    """Normals with the blue that some formats do not store"""
+    v = v[..., :2].astype(np.float32) / 127.5 - 1; l = np.sqrt((v * v).sum(-1, keepdims=True)); v = v / np.maximum(l, 1)
+    return np.rint((np.concatenate([v, np.sqrt(np.maximum(1 - (v * v).sum(-1, keepdims=True), 0))], -1) + 1) * 127.5)
+
 def _materials(G, F, also):
     """{material offset: glTF index}. Colour and normal map are chosen as in rof_fsa.write_mtl: a guess."""
     known = {}; images = {}; out = {}; missing = set()
@@ -252,8 +267,7 @@ def _materials(G, F, also):
         if im is None: return None
         if known[k].is_normal:                                 # red is right and green is up, as in glTF; some formats have no blue
             from PIL import Image
-            v = np.asarray(im.convert('RGB'), np.float32)[..., :2] / 127.5 - 1; l = np.sqrt((v * v).sum(-1, keepdims=True)); v = v / np.maximum(l, 1)
-            v = np.concatenate([v, np.sqrt(np.maximum(1 - (v * v).sum(-1, keepdims=True), 0))], -1); im = Image.fromarray(np.rint((v + 1) * 127.5).astype(np.uint8), 'RGB')
+            im = Image.fromarray(_rows(np.asarray(im.convert('RGB')), _upright), 'RGB')
         if light:                                              # light that is added: glTF only has transparency, so dark becomes clear
             from PIL import Image
             a = np.asarray(im.convert('RGBA'), np.float32); v = a[..., :3].max(-1, keepdims=True)
@@ -266,32 +280,47 @@ def _materials(G, F, also):
         used[k, look[off][0] == 1] = 1
         if G.relief: bumps[off] = next((k for k in keys if k and k in known and known[k].faces == 1 and known[k].is_normal), None)
         if bumps.get(off): used[bumps[off], False] = 1
-    with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool: ready = dict(zip(used, pool.map(png, used)))
+    with concurrent.futures.ThreadPoolExecutor(min(G.threads, os.cpu_count() or 1)) as pool: ready = dict(zip(used, pool.map(png, used)))
+    def tint(job):
+        """Texture for a highlight: (square root of its strongest reflection, PNG, name), or None. See polish."""
+        from PIL import Image
+        keys, factors = job; parts = []; size = None; name = ''
+        for x in factors:
+            if not isinstance(x, int): parts.append(np.array(x, np.float32)); continue
+            t = known.get(keys[x]) if x < len(keys) else None; im = t.png() if t and t.faces == 1 and not t.is_normal else None
+            if im is None: return None
+            name = name or t.name; size = size or im.size; parts.append(np.asarray(im.convert('RGB').resize(size)))
+        def reflect(*rows):
+            colour = np.ones((1, 1, 3), np.float32)
+            for x in rows: colour = colour * (x.astype(np.float32) / 255 if x.ndim == 3 else x)
+            colour = np.clip(colour, 0, 1); return .03 + .47 * colour.max(-1, keepdims=True) * colour
+        def stored(colour):                                    # the texture of glTF is sRGB
+            v = np.clip(colour / top, 0, 1); return np.rint(np.where(v <= .0031308, v * 12.92, 1.055 * np.maximum(v, 1e-9) ** (1 / 2.4) - .055) * 255)
+        image = [x for x in parts if x.ndim == 3]; even = len(image) == 1 and all(x.min() == x.max() for x in parts if x.ndim == 1)
+        if even:                                               # one texture and no colours: the result depends on a value and the largest of its pixel, so a table will do
+            c = np.arange(256)[None, :, None]; m = np.arange(256)[:, None, None]; pairs = np.concatenate([np.minimum(c, m), np.minimum(c, m), m + 0 * c], -1).astype(np.uint8)
+            table = reflect(*(pairs if x.ndim == 3 else x for x in parts)); most = _rows(image[0], lambda r: np.maximum(np.maximum(r[..., 0], r[..., 1]), r[..., 2]))
+            top = float(np.percentile(table[:, 0, 2][most], 99.5)); final = stored(table)[..., 0].astype(np.uint8).ravel(); s = io.BytesIO()
+            Image.fromarray(_rows(np.dstack([image[0], most]), lambda r: final[r[..., 3:].astype(np.int32) * 256 + r[..., :3]]), 'RGB').save(s, 'PNG', compress_level=1 if size[0] * size[1] > 1 << 21 else 6); return top ** .5, s.getvalue(), name
+        where = np.arange(size[1])[:, None].repeat(size[0], 1); rows = lambda r: [x[r[0, 0]:r[-1, 0] + 1] if x.ndim == 3 else x for x in parts]
+        top = float(np.percentile(_rows(where, lambda r: reflect(*rows(r)).max(-1), np.float32), 99.5)); s = io.BytesIO()
+        Image.fromarray(_rows(where, lambda r: stored(reflect(*rows(r)))), 'RGB').save(s, 'PNG', compress_level=1 if size[0] * size[1] > 1 << 21 else 6); return top ** .5, s.getvalue(), name
+    def mixed(keys, factors): return tuple(keys[x] if isinstance(x, int) and x < len(keys) else x for x in factors)
+    glosses = {k: v for k, v in rof_fsa.gloss(F).items() if look[k][0] != 1} if G.shine else {}; shiny = {}; lists = materials(F)
+    jobs = {mixed(lists[k], x): (lists[k], x) for k, (x, _) in glosses.items() if any(isinstance(y, int) for y in x)}      # the others are the same everywhere
+    with concurrent.futures.ThreadPoolExecutor(min(G.threads, os.cpu_count() or 1)) as pool: tints = dict(zip(jobs, pool.map(tint, jobs.values())))
     def polish(m, keys, factors, power):
         """The highlight of rof_fsa.gloss. Where it is, its colour and its sharpness come from the game. The strength is a choice: black
         reflects 3 % like cloth or skin, white 50 % like metal. glTF counts the reflection from the refractive index, so the index
         stands for the strongest place of the texture. The roughness follows from the exponent of the Blinn formula."""
-        from PIL import Image
-        m['pbrMetallicRoughness']['roughnessFactor'] = round((2 / (power + 2)) ** .25, 4); key = tuple(keys[x] if isinstance(x, int) else x for x in factors)
-        if not any(isinstance(x, int) for x in factors): return    # the same everywhere
+        m['pbrMetallicRoughness']['roughnessFactor'] = round((2 / (power + 2)) ** .25, 4); key = mixed(keys, factors)
+        if not tints.get(key): return
+        root, data, name = tints[key]
         if key not in shiny:
-            shiny[key] = None; colour = np.ones((1, 1, 3), np.float32); size = None; name = ''
-            for x in factors:
-                if not isinstance(x, int): colour = colour * np.array(x, np.float32); continue
-                t = known.get(keys[x]) if x < len(keys) else None; im = t.png() if t and t.faces == 1 and not t.is_normal else None
-                if im is None: return
-                name = name or t.name; size = size or im.size; colour = colour * (np.asarray(im.convert('RGB').resize(size), np.float32) / 255)
-            colour = np.clip(colour, 0, 1); light = colour.max(-1, keepdims=True); colour = .03 + .47 * light * colour
-            top = float(np.percentile(colour.max(-1), 99.5)); v = np.clip(colour / top, 0, 1)
-            v = np.where(v <= .0031308, v * 12.92, 1.055 * np.maximum(v, 1e-9) ** (1 / 2.4) - .055); s = io.BytesIO()   # the texture of glTF is sRGB
-            Image.fromarray(np.rint(v * 255).astype(np.uint8), 'RGB').save(s, 'PNG', compress_level=1 if size[0] * size[1] > 1 << 21 else 6); v = G.view(s.getvalue())
-            G.j.setdefault('images', []).append(dict(bufferView=v, mimeType='image/png', name=name + '_shine')); G.j.setdefault('textures', []).append(dict(source=len(G.j['images']) - 1))
-            shiny[key] = top ** .5, len(G.j['textures']) - 1
-        if not shiny[key]: return
-        root, i = shiny[key]
-        m['extensions'] = dict(KHR_materials_ior=dict(ior=round((1 + root) / (1 - root), 4)), KHR_materials_specular=dict(specularColorTexture=dict(index=i)))
+            v = G.view(data); G.j.setdefault('images', []).append(dict(bufferView=v, mimeType='image/png', name=name + '_shine'))
+            G.j.setdefault('textures', []).append(dict(source=len(G.j['images']) - 1)); shiny[key] = len(G.j['textures']) - 1
+        m['extensions'] = dict(KHR_materials_ior=dict(ior=round((1 + root) / (1 - root), 4)), KHR_materials_specular=dict(specularColorTexture=dict(index=shiny[key])))
         G.j['extensionsUsed'] = sorted({*G.j.get('extensionsUsed', ()), 'KHR_materials_ior', 'KHR_materials_specular'})
-    glosses = rof_fsa.gloss(F) if G.shine else {}; shiny = {}
     def image(*job):
         k = job
         if k not in images:
@@ -312,7 +341,7 @@ def _materials(G, F, also):
             if i is not None: m['pbrMetallicRoughness']['baseColorTexture'] = dict(index=i)
         i = image(bumps[off], False) if bumps.get(off) else None
         if i is not None: m['normalTexture'] = dict(index=i)
-        if off in glosses and blend != 1: polish(m, keys, *glosses[off])
+        if off in glosses: polish(m, keys, *glosses[off])
         if blend: m['alphaMode'] = 'BLEND'
         elif holes: m['alphaMode'] = 'MASK'
         if 'baseColorTexture' not in m['pbrMetallicRoughness']: m['pbrMetallicRoughness']['baseColorFactor'] = [min(max(c, 0), 1) for c in colour]

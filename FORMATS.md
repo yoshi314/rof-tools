@@ -401,7 +401,8 @@ The lengths were worked out from the data: with them all 110,410 different messa
 Language: files of type 0x10000000 have ids 0x00..., 0x10..., 0x20..., 0x30... for a group of six languages
 (Japanese, English, French, German, Spanish, Italian), Korean, Simplified and Traditional Chinese. Eight message numbers belong to one line;
 number % 8 gives the language, starting with Japanese at 1, or at 0 for numbers below 65,536 in files whose id has
-bit 0x10000. Other files hold one language each.
+bit 0x10000. Other files hold one language each: type 0x00180000 with the ids 0 to 8 in the order
+Japanese, English, French, German, Spanish, Italian, Korean, Simplified, Traditional Chinese (the Asian menus in entry 20 have English words). For the rest `rof_text.py` judges the text.
 
 ## Water ripples (`meshWave`)
 

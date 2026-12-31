@@ -3,6 +3,8 @@
 
 usage: rof_text.py FILE.bin...                 print every message: number, language, text
        rof_text.py FILE.bin... --csv OUT.csv   write them as a table (UTF-8) that a spreadsheet can open
+       rof_text.py --archive 0000.bin --all DIR read all text of the game from the archive and write a table for each
+                                               language: DIR/en.csv, ja.csv... (other.csv: language not clear)
        ... --lang en ja                        only these languages: ja en fr de es it ko zh-Hans zh-Hant
        ... --codes                             also show the control codes, e.g. {88:0b}
 FILE.bin is an unpacked text file (starts with " dcm") that rof_pack.py --unpack --extract writes, mostly of type
@@ -11,7 +13,7 @@ FILE.bin is an unpacked text file (starts with " dcm") that rof_pack.py --unpack
 The files hold no character codes, only pictures of the letters. rof_glyphs.txt says which character each picture
 shows; it was made by comparing them with a font and by eye, so a rare character can be wrong. Unknown ones: \ufffd
 """
-import argparse, csv, hashlib, os, re, struct, sys
+import argparse, csv, hashlib, multiprocessing, os, re, struct, sys
 sys.dont_write_bytecode = True
 import numpy as np
 import rof_fsa
@@ -99,26 +101,76 @@ def guess(text):
 def language(name, number, whole):
     """Files of type 10000000 keep 8 slots per line; the slot tells the language. Other files have one language each."""
     m = re.match(r'\d+_10000000_([0-9a-f]{8})\.', os.path.basename(name))
-    if not m: return whole
+    if not m:                                                         # where the ids are 0 to 8, they are the languages in order; for texts too short to judge
+        k = re.match(r'\d+_00180000_0000000([0-8])\.', os.path.basename(name)); return whole or (LANGS[int(k[1])] if k else '')
     f = int(m[1], 16); part = f >> 20 & 15
     if part: return LANGS[part + 5] if part < 4 else ''
     slot = number % 8 - (0 if f >> 16 & 1 and number < 65536 else 1)   # low numbers in dialogue files start one slot earlier
     return LANGS[slot] if 0 <= slot < 6 else ''
 
+def rows(name, t, langs, codes):
+    """[(number, language, text)] of a Text without empty messages"""
+    whole = guess(''.join(t.string(m) + ' ' for _, m in t.messages)); r = []
+    for i, m in t.messages:
+        s = t.string(m, codes); l = language(name, i, whole)
+        if s.strip() and s.strip() != 'blank' and not (langs and l not in langs): r.append((i, l, s))
+    return r
+
+def read_entry(job):
+    """The text files of an entry: [(name, sum of the contents, rows or None, error)]"""
+    import rof_pack
+    (entry, file, off, size), langs, codes = job; r = []
+    def save(path, typ, head, e):
+        if rof_pack.kind_of(typ, head) != 'text': return
+        name = '%05d/%s' % (entry, path if path != '.bin' else '%05d.bin' % entry); b = bytes(rof_pack.Z.decompress(e) if e[:3] == b'SLZ' else e)
+        try: r.append((name, hashlib.md5(b).digest(), rows(name, Text(b, load_glyphs()), langs, codes), None))
+        except TextError as x: r.append((name, None, None, str(x)))
+    try:
+        for i, (_, e) in enumerate(rof_pack.parts(rof_pack.map_file(file)[off:off + size])): rof_pack.search(e, None, 'part%04d' % i if i else '', [], save)
+    except (ValueError, struct.error) as x: r.append(('entry %d' % entry, None, None, str(x)))
+    return r
+
+def read_all(archive, folder, langs, codes):
+    """--all. The high-resolution entries have the same text and are left out, and so are copies of a file."""
+    import rof_pack
+    names = {l: os.path.join(folder, l + '.csv') for l in (langs or (*LANGS, 'other'))}; os.makedirs(folder, exist_ok=True)
+    for f in names.values():
+        if os.path.exists(f): raise TextError('%s already exists' % f)
+    out = {}; w = {}; seen = set(); count = dict.fromkeys(names, 0); bad = files = strange = 0
+    try:
+        for l, f in names.items(): out[l] = open(f + '.part', 'w', encoding='utf-8-sig', newline=''); w[l] = csv.writer(out[l]); w[l].writerow(['file', 'number', 'text'])
+        with multiprocessing.Pool(min(6, max(1, (os.cpu_count() or 1) // 2)), rof_pack.quiet) as pool:
+            for found in pool.imap(read_entry, [(j, langs, codes) for j in rof_pack.all_entries(archive, True)[0]], 4):
+                for name, md5, lines, error in found:
+                    if error: bad += 1; print('rof_text: %s: %s' % (name, error), file=sys.stderr); continue
+                    if md5 in seen: continue
+                    seen.add(md5); files += 1
+                    for i, l, s in lines: w[l or 'other'].writerow([name, i, s]); count[l or 'other'] += 1; strange += s.count('\ufffd')
+        for f in out.values(): f.close()
+        for f in names.values(): os.replace(f + '.part', f)
+    finally:
+        for l, f in out.items():
+            f.close()
+            if os.path.exists(names[l] + '.part'): os.remove(names[l] + '.part')
+    print('%d different text files, written to %s: %s%s' % (files, folder, ', '.join('%d %s' % (n, l) for l, n in count.items()), '; %d unknown characters' % strange if strange else ''))
+    return bad > 0
+
 def main():
-    p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('files', nargs='+')
+    p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('files', nargs='*'); p.add_argument('--archive'); p.add_argument('--all', metavar='DIR')
     p.add_argument('--csv', metavar='OUT'); p.add_argument('--lang', nargs='+', choices=LANGS, metavar='LANG'); p.add_argument('--codes', action='store_true')
-    a = p.parse_args(); glyphs = load_glyphs(); bad = total = strange = 0
+    a = p.parse_args()
+    if bool(a.archive) != bool(a.all): p.error('--archive and --all belong together')
+    if bool(a.files) == bool(a.all): p.error('give text files, or --archive and --all')
+    if a.all and a.csv: p.error('--csv is for single files; --all writes its own')
+    if a.all: return read_all(a.archive, a.all, a.lang, a.codes)
+    glyphs = load_glyphs(); bad = total = strange = 0
     out = open(a.csv, 'x', encoding='utf-8-sig', newline='') if a.csv else None; w = csv.writer(out) if out else None
     if w: w.writerow(['file', 'number', 'language', 'text'])
     for n in a.files:
         try:
             with open(n, 'rb') as f: t = Text(f.read(), glyphs)
         except (TextError, OSError) as e: bad += 1; print('rof_text: %s: %s' % (n, e) if isinstance(e, TextError) else 'rof_text: %s' % e, file=sys.stderr); continue
-        whole = guess(''.join(t.string(m) + ' ' for _, m in t.messages))
-        for i, m in t.messages:
-            s = t.string(m, a.codes); l = language(n, i, whole)
-            if not s.strip() or s.strip() == 'blank' or a.lang and l not in a.lang: continue
+        for i, l, s in rows(n, t, a.lang, a.codes):
             total += 1; strange += s.count('\ufffd')
             if w: w.writerow([n, i, l, s])
             else: print('%d\t%s\t%s' % (i, l, s.replace('\n', ' / ')))
@@ -129,4 +181,5 @@ def main():
 if __name__ == '__main__':
     try: sys.exit(main())
     except BrokenPipeError: sys.exit(1)
-    except OSError as e: sys.exit('rof_text: %s' % e)
+    except KeyboardInterrupt: sys.exit('rof_text: stopped')
+    except (OSError, TextError) as e: sys.exit('rof_text: %s' % e)

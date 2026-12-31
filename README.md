@@ -59,6 +59,7 @@ py -c "import rof_slz, rof_cloth; rof_cloth.library(); print('both work' if rof_
 
 - "cannot be loaded" usually means that Python and the DLL are for different processors. Both must be 64-bit x86; Python for ARM needs `-target aarch64-windows-gnu` with Zig.
 - Type `py` instead of `python3` in the commands of this file. Commands with `for`, `awk` or `\` at the end of a line are for a Linux shell: use WSL or Git Bash.
+  The four `extract_....sh` scripts also need WSL; they were not tried in Git Bash.
   PowerShell and cmd do not replace `*.bin` by the file names. In PowerShell write `(Get-Item out\10404\0016_20000000_ffff4e25\*.bin)` instead.
 - If Japanese text gives a `UnicodeEncodeError`, type `$env:PYTHONUTF8 = 1` in PowerShell, or `set PYTHONUTF8=1` in cmd, and try again.
 
@@ -77,16 +78,36 @@ py -c "import rof_slz, rof_cloth; rof_cloth.library(); print('both work' if rof_
 | `rof_physics.py` | Reads physics bodies and joints (ragdolls) | physics `.bin` + model `.bin` | text or `.obj` |
 | `rof_script.py` | Shows the scripts that run events, cutscenes and maps | script `.bin` | text |
 | `rof_scene.py` | Exports a cutscene with its map, cameras, models, animations, speech, sound effects, music and subtitles | script `.bin` + `0000.bin` | text, or `.glb` (Blender) + `.wav` + `.srt` |
+| `rof_map.py` | Exports one map or all maps with their own animations | `0000.bin` | `.glb` (Blender) |
 | `rof_wear.py` | Finds the clothes of the heroes and puts them on. `rof_scene.py`, `rof_faa.py` and the viewer use it; it does nothing by itself | | |
 | `rof_mix.py` | Places and mixes the sound of a cutscene. `rof_scene.py` uses it; it does nothing by itself | | |
 | `rof_cloth.py` | Moves cloth and hair by the game's physics. `rof_scene.py` uses it; by itself it lists what is simulated in a model | model `.bin` | text |
-| `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages | text `.bin` | text or `.csv` |
+| `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages, from single files or all at once | text `.bin` or `0000.bin` | text or `.csv` |
 | `rof_tables.py` | Writes items, recipes, enemies, character names and all number tables of entry 20 | `0000.bin` | `.csv` |
 | `viewer/rof_view.py` | Shows extracted models, animations, sounds, pictures and cutscenes in a web browser | folder that `rof_pack.py --extract` wrote, and `0000.bin` for cutscenes | web page |
 | `rof_slz.py` | Decompresses a single `.slz` file. `rof_pack.py --unpack` does this for you, so you rarely need it | `.slz` | unpacked file |
 
 `rof_slz.c` is the source of `librofslz.so`, and `rof_cloth.c` that of `librofcloth.so`. `rof_glyphs.txt` is the character table that `rof_text.py` needs. Run any script with `--help` to see its options.
 The scripts import each other, so keep them in one folder.
+
+## Ready-made scripts for the most common jobs
+
+Four small shell scripts call the Python scripts with sensible options. They only need `0000.bin` in this folder:
+
+| Command | What you get | Where | Size |
+|---|---|---|---|
+| `./extract_heroes.sh` | Models of the three heroes and all their clothes, in high resolution (needs `0001.bin`); `--normal` for normal resolution | `out/high` | 5 GB |
+| `./extract_maps.sh` | All maps as `.glb`, with relief and shine. `--list` shows them, `./extract_maps.sh out/maps_shine 15 83` writes only two | `out/maps_shine` | 7 GB |
+| `./extract_cutscenes.sh` | All 157 cutscenes as `.glb` with relief and shine, `.wav` with English speech and `.srt` in nine languages; `--japanese` for Japanese speech | `out/scenes_shine` | 13 GB |
+| `./extract_text.sh` | All text of the game, one `.csv` for each language | `out/text` | 22 MB |
+
+- Each takes another folder as an argument, and `--help` shows all options. `--plain` leaves relief and shine out of maps and cutscenes.
+- You can stop them with Ctrl+C. Run the same command again to go on: what is there already is skipped. Only the text starts again, which takes less than a minute.
+- Cutscenes need up to 2 GB of memory each, and up to 6 are made at the same time. Use `--jobs 2` if memory is short.
+- They are for a Linux shell. On Windows use WSL.
+- To change something, open them in a text editor: each ends with the Python command that it runs. The rest of this file explains those commands.
+
+The viewer with everything needs the files of the next sections too, see [Look at the files in a browser](#look-at-the-files-in-a-browser).
 
 ## Extract everything, or one kind of file
 
@@ -167,12 +188,13 @@ clothes (5 GB) to a folder of their own, because the viewer does not notice fold
 
 ```sh
 ./extract_heroes.sh
-python3 viewer/rof_view.py out/all out/high --scenes out/scenes
+python3 viewer/rof_view.py out/all out/high --scenes out/scenes_shine
 ```
 
 `./extract_heroes.sh --normal` takes the normal resolution instead (to `out/heroes`), without `0001.bin`. Both take another folder as an argument. You can stop it and run it again to continue.
 
 - Search by name, number or entry. Copies of a file are shown once. The names come from `files.csv`; to use a newer `models.csv`, add `--names out/names/models.csv`.
+- "relief" and "shine" turn the relief maps and the highlights off and on, in models, voices and cutscenes. The strength of the highlights is an estimate, and some models look greyer with them. "Save as" always includes both.
 - Left mouse button: turn. Wheel: zoom. Right button: move. Double-click: turn around this point, useful in maps.
 - Walking and running move the model; "follow" takes the camera along.
 - Animations under "Its own" lie in the folder of the model or have its number. The others are from the same entry, or for heroes from their number range, and are shown because
@@ -182,11 +204,12 @@ python3 viewer/rof_view.py out/all out/high --scenes out/scenes
   for words from the subtitles in all nine languages, or for a "phrase in quotation marks"; a click then starts the scene at that line. The subtitles are read from `0000.bin` when you first open "Scenes".
 - "Clothes" appears beside the models of Zephyr, Leanne and Vashyron: choose an outfit (jacket, T-shirt or costume) and an item for each kind of garment, with the names from the game,
   also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices",
-  and everything in "Scenes" ("chosen clothes" below a scene turns it off). Each new outfit means a new conversion of the scene, which stays in a folder `wear_...` in the folder of the scenes (often
-  20 to 100 MB for a scene). "heroes in high resolution" below a scene works with and without chosen clothes; it needs `0001.bin` beside `0000.bin`, and its folders are called `high_...`.
+  and everything in "Scenes" ("chosen clothes" below a scene turns it off). Each new outfit means a new conversion of the scene, which stays in a folder `wear_..._shine` in the folder of the scenes (often
+  25 to 140 MB for a scene). "heroes in high resolution" below a scene works with and without chosen clothes; it needs `0001.bin` beside `0000.bin`, and its folders are called `high_..._shine`.
+  Folders `wear_...` and `high_...` without `_shine` are from an older version of the viewer, without relief and shine. They are not used any more.
   You can delete all these folders at any time. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
 - "Save as .glb" saves the model that you see, with its clothes and the chosen animation, for Blender and other programs.
-  Relief maps (normal maps) and shine are in the file, although the viewer itself does not show them. `rof_faa.py` puts them in with `--relief` and `--shine`.
+  Relief maps (normal maps) and shine are in the file, as in the viewer. `rof_faa.py` puts them in with `--relief` and `--shine`.
   Reflections need something to reflect: in Blender choose Material Preview, or add lights or a picture of surroundings (World) for Rendered. The game makes its own
   picture of the surroundings while it runs, so there is none in its files. Where a surface shines and how sharply comes from the game, how strongly is an estimate.
 - "Save as .blend" makes a Blender file of the same, with the textures inside. The button is there if Blender is installed. If the viewer does not find it, start it
@@ -200,7 +223,7 @@ python3 viewer/rof_view.py out/all out/high --scenes out/scenes
   The face needs the model of the speaker in the folders. Without it you hear the sound, and `--names` still gives the name.
 - Cutscenes play with the camera, sound and subtitles of the game. "game camera" off lets you look around while the scene runs. Speech is English or Japanese,
   subtitles are in nine languages. The search also finds the people in a scene.
-- The first time, a cutscene has to be converted, which takes from 15 seconds to some minutes. The result is kept in `viewer/scenes` (50 to 150 MB for most scenes), or in the
+- The first time, a cutscene has to be converted, which takes from 15 seconds to some minutes. The result is kept in `viewer/scenes` (25 to 140 MB for most scenes, with high-resolution heroes up to twice as much or more), or in the
   folder that you give with `--scenes`. You can
   delete the folder at any time; do so if a newer version of the scripts makes better scenes.
 - To avoid the waiting, convert all cutscenes beforehand, see below.
@@ -214,14 +237,15 @@ python3 viewer/rof_view.py out/all out/high --scenes out/scenes
 This is optional. The first command writes all 157 scenes with English speech, the second one starts the viewer with them, and they open without conversion:
 
 ```sh
-python3 rof_scene.py --all out/scenes --models 0000.bin --subtitles ja en fr de es it ko zh-Hans zh-Hant
-python3 viewer/rof_view.py out/all --scenes out/scenes
+./extract_cutscenes.sh
+python3 viewer/rof_view.py out/all --scenes out/scenes_shine
 ```
 
-- It needs about 11 GB and took 11 minutes on a computer with 16 threads. You can stop it with Ctrl+C and go on later with the same command. `--jobs 2` needs less memory.
-- Without `--subtitles` you get English subtitles only.
-- For Japanese speech, write a second set into the folder `ja` inside the first one, which needs the same space again:
-  `python3 rof_scene.py --all out/scenes/ja --speech ja --models 0000.bin --subtitles ja en fr de es it ko zh-Hans zh-Hant`
+The script runs `python3 rof_scene.py --all out/scenes_shine --models 0000.bin --relief --shine` with subtitles in all languages.
+
+- It needs about 13 GB and took about a quarter of an hour on a computer with 16 threads. You can stop it with Ctrl+C and go on later with the same command. `--jobs 2` needs less memory.
+- For Japanese speech, `./extract_cutscenes.sh --japanese` writes a second set into the folder `ja` inside the first one, which needs the same space again.
+- `./extract_cutscenes.sh --plain` leaves out relief and shine and writes to `out/scenes` (11 GB). The viewer plays scenes in its folder as they are, so these stay plain.
 - Scenes that are missing are still converted when you click them, and are added to the same folder.
 - The viewer still needs the scripts in `out/all` (kind `script`), because they give it the list of scenes.
 
@@ -351,6 +375,15 @@ python3 rof_pack.py 0000.bin 10034 --unpack --extract out/10034
 python3 rof_text.py out/10034/*_10000000_*.bin --lang en
 python3 rof_text.py out/10034/*_10000000_*.bin --csv out/10034.csv
 ```
+
+To get all text of the game at once, use `./extract_text.sh` or the command behind it. It reads `0000.bin` directly, because the text files need 6 GB when they are extracted (each has its own font):
+
+```sh
+python3 rof_text.py --archive 0000.bin --all out/text
+```
+
+This writes a table for each language: `en.csv`, `ja.csv` and so on, together about 200,000 messages with their file and number. `other.csv` has a few hundred short texts whose language is not clear.
+Copies of a file are left out. `--lang en` writes only English.
 
 The `.csv` opens in a spreadsheet and has the file, message number, language and text. The languages are
 `ja en fr de es it ko zh-Hans zh-Hant`. Entry 20 has the names of items, enemies and so on, one file per language:
@@ -578,6 +611,10 @@ An item belongs to one hero and one outfit (jacket, T-shirt or costume), so the 
 It also works with `--all`. With `--high` the dressed heroes are in high resolution, which needs `0001.bin` beside `0000.bin`; the map and everyone else stay as they are. The file gets much larger
 (149 instead of 98 MB for this scene). Some scenes use special models of the heroes, such as Leanne in her pig shirt; these keep their clothes.
 
+`--relief --shine` adds relief maps (normal maps) and shine for Blender, also with `--all`. The files get larger (159 instead of 99 MB for this scene) and need more memory
+while they are made: that scene took 1.9 GB, so use a smaller `--jobs` if memory is short. The sound and the subtitles are the same. The viewer can play these files too, and then shows relief and shine:
+give it their folder with `--scenes`. The scenes that the viewer converts itself have them too.
+
 To use any other model, extract it and add `--use ID=FILE`, with the model id that the
 listing shows: `--use 000001f8=other.bin`. It must have the same bone names. In file names, a model's id is 10000 (hexadecimal) higher:
 model `000001f8` is the file `..._000101f8.bin`.
@@ -595,6 +632,19 @@ for o in bpy.data.objects:
             o.data.keyframe_insert('lens', frame=frame)
 ```
 
+### Maps
+
+`./extract_maps.sh` writes all maps with relief and shine. The commands behind it:
+
+```sh
+python3 rof_map.py 0000.bin --list --names out/names/models.csv
+python3 rof_map.py 0000.bin out/maps_shine 15 83 --names out/names/models.csv --relief --shine
+```
+
+The first command lists the maps, the second writes two of them. The ids are hexadecimal, as in the names of the cutscenes. Without ids it writes all of the 528 maps, except those that are empty.
+Leave out `--relief --shine` for smaller files. Maps that are in the folder already are skipped, so use a new folder for other options. You need not extract anything first.
+Lights are not exported: light the map yourself. Ids from `00020000` on are parts of the map with the same last four digits.
+
 ## Messages you may see
 
 | Message | Meaning |
@@ -609,9 +659,9 @@ for o in bpy.data.objects:
 
 ## Known limits
 
-- Models with clothes and animations, a weapon and a map were opened in Blender 5.0 and looked right. Cutscenes were checked with separate test code only.
+- Models with clothes and animations, a weapon and a map were opened in Blender 5.0 and looked right. One cutscene was opened there too and looked right; the others were checked with separate test code only.
 - Shine (`--shine`, "Save as .glb", "Save as .blend"): the strength is an estimate, because the game's formula was not found. If something shines too much or too little in
-  Blender, change "IOR" of its material. Hair has an ordinary highlight instead of the game's stretched one. Scene and map exports have neither shine nor relief.
+  Blender, change "IOR" of its material. Hair has an ordinary highlight instead of the game's stretched one.
 - Apart from that, a model's surface settings are simplified to one colour texture. Which texture that is, is a guess. Holes, transparency and one-sided surfaces are
   exported. Light beams and flames, which the game adds to the picture, become transparent surfaces, because glTF has nothing closer.
 - About 6% of texture references point to files that were not found (counted in the first part of each entry of `0000.bin`).

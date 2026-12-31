@@ -23,21 +23,27 @@ li small { display: block; color: var(--dim); }
 li small.line { color: #d9c98a; }
 li button[aria-current=true] small { color: var(--text); }
 li.head { color: var(--dim); padding: 10px 4px 3px; }
-main { flex: 1; position: relative; min-width: 0; }
+main { flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; }
+#picture { flex: 1; position: relative; min-height: 0; }
 #stage { position: absolute; inset: 0; }
 #stage canvas { display: block; }
 #title { position: absolute; top: 12px; left: 14px; right: 14px; pointer-events: none; overflow-wrap: anywhere; text-shadow: 0 1px 3px #000; }
-#view { position: absolute; right: 14px; bottom: 60px; display: flex; gap: 12px; align-items: center; }
-#player { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; gap: 10px; align-items: center; }
+#view { flex: none; padding: 10px 14px; display: flex; gap: 8px 12px; align-items: center; }
+#player { flex: none; padding: 0 14px 10px; display: flex; gap: 10px; align-items: center; }
+#view:not([hidden]) ~ #player[hidden] { display: flex !important; visibility: hidden; }     /* keeps its place, so that the picture does not jump when an animation starts */
+#player label { white-space: nowrap; }
 #time { flex: 1; min-width: 60px; }
 #clock { min-width: 95px; font-variant-numeric: tabular-nums; }
 #sound { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px; align-items: center; justify-content: center; }
 #audio { width: min(520px, 90%); }
-#status { position: absolute; left: 14px; bottom: 64px; max-width: 60%; }
+#status { position: absolute; z-index: 1; left: 14px; bottom: 10px; max-width: 60%; }
 #status.error { color: #ff9d8a; }
 #film { display: flex; gap: 10px; align-items: center; }
-#subtitle { position: absolute; left: 10%; right: 10%; bottom: 96px; text-align: center; white-space: pre-line; color: #fff; font-size: clamp(15px, 2.2vw, 30px); text-shadow: 0 0 4px #000, 0 1px 3px #000; pointer-events: none; }
+#subtitle { position: absolute; left: 10%; right: 10%; bottom: 34px; text-align: center; white-space: pre-line; color: #fff; font-size: clamp(15px, 2.2vw, 30px); text-shadow: 0 0 4px #000, 0 1px 3px #000; pointer-events: none; }
 main:fullscreen { background: #000; }
+main:fullscreen #player { position: absolute; left: 0; right: 0; bottom: 4px; }
+main:fullscreen #subtitle { bottom: 96px; }
+main:fullscreen #status { bottom: 64px; }
 main:fullscreen #title, main:fullscreen #view { display: none; }
 #gallery { position: absolute; inset: 0; padding: 64px 14px 14px; overflow: auto; background: var(--back); }
 #gallery-bar { min-height: 32px; }
