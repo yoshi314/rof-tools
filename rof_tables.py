@@ -98,6 +98,52 @@ def items(T, M):
     return I, C
 
 
+HEROES = 'Zephyr', 'Leanne', 'Vashyron'
+OUTFITS = 'jacket', 'T-shirt', 'costume'
+HERO_MODELS = (504, 525, 510), (1008, 1031, 1033), (1507, 1524, 1509)                   # of each hero, for each outfit: archive entries 52 to 60
+GARMENTS = {(0, 0): ('jacket', 'shirt', 'trousers', 'shoes'), (0, 1): ('T-shirt', 'gloves', 'trousers', 'shoes'),
+            (1, 0): ('coat', 'ribbon', 'gloves', 'boots'), (1, 1): ('T-shirt', 'gloves', 'skirt', 'shoes')}
+SHARED = ('hair', 0x20), ('right eye', 0x24), ('left eye', 0x28), ('glasses', 0x14), ('headwear', 0x18), ('belt', 0x3C)
+UNUSED = 563                                                                            # an item whose name is `Delete`, in the language of the text
+CLOTHES_LISTS = 20, ('0007_00020000_00000007.bin', '0032_00020000_0000001e.bin')         # entry and files: for entry 61 and for 100061
+
+
+def clothes_files(b):
+    """{(hero, list): [number of each file in the entry with the clothes]} from one of the CLOTHES_LISTS. A list is named by its place in the header:
+    0x14 glasses, 0x18 headwear, 0x1C skin, 0x20 hair, 0x24 and 0x28 eyes, 0x2C to 0x40 jacket outfit, 0x44 to 0x58 T-shirt outfit, 0x5C costumes."""
+    where = {}
+    for h in range(3):
+        for k in range(0x14, 0x64, 4):
+            o = u32(b, 0x54 * h + k)
+            if o: where[h, k] = [u32(b, o + 8 + 8 * i) for i in range(u32(b, o))]        # number of files, largest size, then place and size of each
+    order = {o: i for i, o in enumerate(sorted(o for v in where.values() for o in v))}   # the lists have every file once, so the places give the numbers
+    return {k: [order[o] for o in v] for k, v in where.items()}
+
+
+def clothes(T, M, files):
+    """[(item, name, hero, outfit or None for all, kind, number, [files in entry 61])] of the clothes that have a file. Unused items are left out."""
+    kinds = by(T, 1, 4); out = []; unused = M.get(UNUSED + ITEM)
+    for r in rows(T[1, 3]):
+        c = kinds.get(u32(r, 0x1C)) if u32(r, 0x1C) else None; name = M.get(u32(r, 0) + ITEM, '')
+        if c is None or name in ('', unused): continue
+        outfit, place, _, hero = c[4:8]; n = c[8]                                         # only the lowest byte of the number counts (0x1413537c1)
+        if outfit == 3: kind, k = SHARED[place]; lists = [k, 0x54] if k == 0x3C else [k]
+        elif outfit == 2: kind = 'costume'; lists = [0x5C + 4 * place]
+        else: kind = GARMENTS[hero % 2, outfit][place]; lists = [(0x2C, 0x44)[outfit] + 4 * place]
+        found = [files[hero, k][n - 1] for k in lists if 0 < n <= len(files.get((hero, k), ()))]
+        if found: out.append((u32(r, 0), name, hero, None if outfit == 3 else outfit, kind, n, found))   # without a file the game shows number 1
+    return out
+
+
+def clothes_lists(archive):
+    """The two CLOTHES_LISTS"""
+    found = {}
+    def save(path, typ, head, e):
+        if path in CLOTHES_LISTS[1]: found[path] = unpack(e)
+    for _, e in P.parts(P.read_entry(archive, CLOTHES_LISTS[0])): P.search(e, None, '', [], save)
+    return [found[f] for f in CLOTHES_LISTS[1]]
+
+
 def model_of(health, sets, r):
     """The model number of the body of a row of 3/21. The file has this number + 0x10000."""
     s = sets.get(u32(r, 0x10)); h = health.get(u32(s, 4)) if s else None; return u32(h, 4) if h else 0
@@ -239,6 +285,8 @@ def main():
     a = p.parse_args(); T, M = load(a.archive, a.lang); I, C = items(T, M); E = enemies(T, M); N = models(T, M, a.archive); P, A = fights(T, M); B, F = battles(T, M); H = [(i, M[i + CHARACTER]) for i in by(T, 3, 13) if i + CHARACTER in M]; d = os.path.join(a.out, 'raw'); os.makedirs(d)
     write(os.path.join(a.out, 'items.csv'), ['id', 'name', 'price', 'most you can carry', 'weight', 'bullets', 'charge speed', 'charge acceleration', 'time between shots', 'spread', 'damage', 'random extra damage', 'knockdown %', 'HP break',
           'physical damage x', 'fire damage x', 'ice damage x', 'electric damage x', 'poison damage x', 'experience x', 'item drops x', 'smackdown x', 'knockback x', 'bonus shot x', 'kind', 'for soft targets', 'hit', 'description'], I)
+    write(os.path.join(a.out, 'clothes.csv'), ['item', 'name', 'character', 'outfit', 'kind', 'number', 'file in entry 61'],
+          [[i, n, HEROES[h], 'any' if o is None else OUTFITS[o], k, x, ' '.join('part%04d' % p if p else '00061' for p in f)] for i, n, h, o, k, x, f in clothes(T, M, clothes_files(clothes_lists(a.archive)[0]))])
     write(os.path.join(a.out, 'recipes.csv'), ['id', 'name', 'makes', 'cost'] + [x for k in range(1, 7) for x in ('ingredient %d' % k, 'number %d' % k)], C)
     write(os.path.join(a.out, 'enemies.csv'), ['number', 'name', 'number in the enemy record', 'character', 'model', 'level', 'all health', 'body'] + ['part %d' % k for k in range(1, 9)] + ['knockdown x', 'full scratch x', 'stun by a hit on the body'], E)
     write(os.path.join(a.out, 'characters.csv'), ['character', 'name'], H)

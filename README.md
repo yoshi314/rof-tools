@@ -113,7 +113,8 @@ python3 viewer/rof_view.py out/all
 If you extracted before without some of these kinds or without names, run the second command again: files that are there are kept, and `files.csv` is written anew.
 
 Open the address that it prints, http://127.0.0.1:8000, and stop the viewer with Ctrl+C. `--port` changes the last number. For a first look a few entries are
-enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer with `out`. Entry 61 has the textures of the heroes' clothes (models in 52, 55 and 58).
+enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer with `out`. For the heroes extract entries 52 to 61: 52 to 60 are their models, 61 has their clothes
+(100052 to 100061 in high resolution).
 
 - Search by name, number or entry. Copies of a file are shown once. The names come from `files.csv`; to use a newer `models.csv`, add `--names out/names/models.csv`.
 - Left mouse button: turn. Wheel: zoom. Right button: move. Double-click: turn around this point, useful in maps.
@@ -121,6 +122,9 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
 - Animations under "Its own" lie in the folder of the model or have its number. The others are from the same entry, or for heroes from their number range, and are shown because
   their bones fit: the lengths of the bones agree. Numbers are all the game files say about a movement.
 - Four-channel music has two recordings; the buttons switch between them.
+- "Clothes" appears beside the models of Zephyr, Leanne and Vashyron: choose an outfit (jacket, T-shirt or costume) and an item for each kind of garment, with the names from the game,
+  also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices";
+  cutscenes do not use it. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
   the models: choose a model and click "Textures". Click a picture to see it in full size, and "save" to get it as PNG. Relief maps (normal maps) come last.
   Five pages hold many small pictures; "outline the single pictures" shows where each one lies.
@@ -286,7 +290,7 @@ For items there is more: prices, stats and recipes. This command reads `0000.bin
 python3 rof_tables.py 0000.bin out/tables
 ```
 
-It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names by character number), `models.csv` (names by model file) and all tables as plain numbers in the
+It writes `items.csv`, `clothes.csv` (which file of entry 61 belongs to which item), `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names by character number), `models.csv` (names by model file) and all tables as plain numbers in the
 folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, the difficulty, see below).
 The level is computed with the formula of the program. Negative damage belongs to medicine and probably heals. `enemies.csv` also has other
 targets, such as drums and switches. `character` is the number in `characters.csv`,

@@ -132,11 +132,15 @@ async function showModel(n) {
   $('sound').hidden = true;
   $('audio').pause();
   closeGallery();
+  motion = listed = null;
   seen = n;
   say('Converting the model…');
   try {
+    await askOutfits();
     const info = await putModel(n, me);
     if (!info) return;
+    showClothes(n);
+    if (outfits.why && !$('status').textContent && /^(Zephyr|Leanne|Vashyron)\b/.test(document.querySelector('h1').textContent)) say(outfits.why);
     const status = $('status').textContent;
     showAnimations(n, []);
     if (!status) say('Looking for animations…');
@@ -144,19 +148,21 @@ async function showModel(n) {
     if (me !== busy) return;
     say(status);
     showAnimations(n, list);
+    listed = n;
   } catch (e) {
     if (me === busy) { clearModel(); fail(e); }
   }
 }
 
 // Load a model and show it. Returns nothing if something else was clicked meanwhile.
-async function putModel(n, me) {
-    const data = await (await get('model/' + n)).arrayBuffer();
+async function putModel(n, me, stay = false) {
+    const wear = wearOf(n), data = await (await get('model/' + n + wear)).arrayBuffer();
     if (me !== busy) return;
     const gltf = await new GLTFLoader().parseAsync(data, '');
-    const info = await (await get('info/' + n)).json();
+    const info = await (await get('info/' + n + wear)).json();
     if (me !== busy) return;
     clearModel();
+    shown = n;
     model = gltf.scene;
     nodes = [];
     for (const [o, where] of gltf.parser.associations) if (where?.nodes !== undefined && o.isObject3D) nodes[where.nodes] ??= o;
@@ -168,7 +174,7 @@ async function putModel(n, me) {
     last = null;
     model.traverse(o => { if (o.isSkinnedMesh && o.skeleton.bones.length > bones.length) bones = o.skeleton.bones; });
     model.updateMatrixWorld(true);
-    lookAtModel();
+    if (!stay) lookAtModel();
     $('about').textContent = `${info.triangles.toLocaleString('en')} triangles · ${info.file}`;
     $('view').hidden = false;
     const heroes = info.missing.some(x => x.startsWith('ZS')) && !info.clothes;
@@ -183,6 +189,100 @@ const weightsOf = o => meshesOf(o).find(m => m.morphTargetInfluences)?.morphTarg
 function setWireframe() {
   model?.traverse(o => { for (const m of [o.material ?? []].flat()) m.wireframe = $('wire').checked; });
 }
+
+// ---- clothes ----
+// The heroes' models hold all garments; an item only gives them other textures. Glasses and headwear are small models of their own.
+let listed = null;                                 // number of the model whose animations are in the list
+let shown = null;                                  // number of the model on the screen
+let outfits = null, motion = null;                 // motion: number of the animation that plays
+const dressed = new Map();                         // hero -> { outfit, large, items: kind of garment -> number }
+
+async function askOutfits() {
+  if (outfits) return;
+  try { outfits = (await (await get('outfits')).json()).map((h, k) => ({ ...h, k })); } catch (e) { outfits = []; outfits.why = e.message; }
+}
+function heroOf(n) {
+  for (const hero of outfits ?? []) for (const [k, o] of hero.outfits.entries()) if (o.models.includes(n)) return { hero, k, outfit: o, large: o.models.indexOf(n) };
+}
+const slotKey = (k, position) => position < 4 ? `${k}.${position}` : `${position}`;     // hair, eyes, glasses, headwear and belt stay when the outfit changes
+function wearOf(n) {
+  const h = heroOf(n), c = h && dressed.get(h.hero.k);
+  if (!c || !Object.keys(c.items).length) return '';
+  const code = Array(10).fill('00');
+  for (const [, position, optional] of h.outfit.slots) code[position] = String(c.items[slotKey(h.k, position)] ?? (optional ? 0 : 1)).padStart(2, '0');
+  return '?wear=' + code.join('');
+}
+
+function showClothes(n) {
+  const h = heroOf(n), grid = $('slots');
+  $('clothes').hidden = !h;
+  if (!h) return;
+  const c = dressed.get(h.hero.k) ?? { items: {} };
+  dressed.set(h.hero.k, Object.assign(c, { outfit: h.k, large: h.large }));
+  const add = (name, options, value, run) => {
+    const label = document.createElement('label'), select = document.createElement('select');
+    select.id = 'slot-' + name.replaceAll(' ', '-');
+    label.htmlFor = select.id;
+    label.textContent = name;
+    select.append(...options);
+    select.value = value;
+    select.addEventListener('change', () => run(Number(select.value)));
+    grid.append(label, select);
+  };
+  grid.replaceChildren();
+  add('outfit', h.hero.outfits.map((o, k) => {
+    const x = new Option(o.models[h.large] < 0 ? `${o.name} (not extracted)` : o.name, k);
+    x.disabled = o.models[h.large] < 0;
+    return x;
+  }), h.k, k => dress(h.hero.outfits[k].models[h.large]));
+  for (const [kind, position, optional, items] of h.outfit.slots) {
+    const key = slotKey(h.k, position), first = optional ? 0 : 1;
+    add(kind, [...(optional ? [new Option('none', 0)] : []), ...items.map(([number, name]) => new Option(name, number))], c.items[key] ?? first, value => {
+      const old = { ...c.items };
+      if (value === first) delete c.items[key]; else c.items[key] = value;
+      dress(n, () => { c.items = old; });
+    });
+  }
+}
+
+// Show the model again with the chosen clothes. The view and the animation go on.
+async function dress(n, undo) {
+  const me = ++busy, other = n !== listed, ul = $('animations');
+  say('Changing the clothes…');
+  if (n !== seen) { seen = n; showClothes(n); }     // at once, so that the next choice is for the new outfit
+  try {
+    const eye = camera.position.clone(), target = controls.target.clone();
+    closeGallery();
+    const time = action?.time ?? 0, paused = action?.paused ?? false;
+    if (!await putModel(n, me, true)) return;
+    camera.position.copy(eye);
+    controls.target.copy(target);
+    const status = $('status').textContent;
+    if (other) {
+      showAnimations(n, []);
+      const list = await (await get('animations/' + n)).json();
+      if (me !== busy) return;
+      showAnimations(n, list);
+      listed = n;
+      const b = ul.querySelector(`[data-motion="${motion}"]`);
+      if (b) mark(ul, b); else motion = null;
+    }
+    if (motion !== null) await playAnimation(n, motion, { time, paused });
+    else say(status);
+  } catch (e) {
+    if (me !== busy) return;
+    undo?.();                                      // or the hero could not be opened again
+    if (shown !== null) showClothes(seen = shown);
+    fail(e);
+  }
+}
+$('undress').addEventListener('click', () => {
+  const h = heroOf(seen);
+  if (!h) return;
+  dressed.get(h.hero.k).items = {};
+  showClothes(seen);
+  dress(seen);
+});
 
 // ---- animations ----
 // The server sends the movement alone, as a .glb whose node numbers are those of the model.
@@ -219,7 +319,7 @@ function stopAnimation() {
   });
 }
 
-async function playAnimation(n, m) {
+async function playAnimation(n, m, at) {
   const me = ++busy;
   closeGallery();
   say('Converting the animation…');
@@ -231,8 +331,10 @@ async function playAnimation(n, m) {
     mixer = new THREE.AnimationMixer(model);
     action = mixer.clipAction(clip);
     action.play();
+    motion = m;
+    if (at) { action.time = Math.min(at.time, clip.duration); action.paused = at.paused; mixer.update(0); }
     $('time').max = clip.duration || 1;
-    $('play').textContent = 'Pause';
+    $('play').textContent = at?.paused ? 'Play' : 'Pause';
     $('player').hidden = false;
     say(answer.headers.get('X-Other-Bones') === '1' ? 'This movement was made for other bones; it may look wrong.' : '');
   } catch (e) {
@@ -244,7 +346,7 @@ function showAnimations(n, list) {
   const ul = $('animations'), rows = [];
   const pick = (b, run) => b.addEventListener('click', () => { mark(ul, b); run(); });
   const still = row('No animation');
-  pick(still.firstChild, () => { ++busy; say(''); stopAnimation(); });
+  pick(still.firstChild, () => { ++busy; motion = null; say(''); stopAnimation(); });
   still.firstChild.setAttribute('aria-current', true);
   rows.push(still);
   let last = '';
@@ -254,11 +356,13 @@ function showAnimations(n, list) {
     const head = own ? 'Its own' : `Set ${set} (fits the bones)`;
     if (head !== last) { const li = document.createElement('li'); li.className = 'head'; li.textContent = last = head; rows.push(li); }
     const li = row(`Movement ${motion}`, often.get(`${own} ${set} ${motion}`) > 1 ? `entry ${entry}` : '');
+    li.firstChild.dataset.motion = m;
     pick(li.firstChild, () => playAnimation(n, m));
     rows.push(li);
   }
   ul.replaceChildren(...rows);
-  document.querySelector('aside').hidden = !list.length;
+  $('moves').hidden = ul.hidden = !list.length;
+  document.querySelector('aside').hidden = !list.length && $('clothes').hidden;
 }
 
 function showTime() {
@@ -440,7 +544,8 @@ $('game').addEventListener('change', () => {          // the free camera starts 
 let voiceNow = null, voiceModel = { n: -1, model: null, idle: null };
 
 async function showVoice(i) {
-  const choice = $('face').value || 'auto', m = choice === 'auto' ? i.face : Number(choice);
+  const choice = $('face').value || 'auto', h = heroOf(choice === 'auto' ? i.face : -1), c = h && dressed.get(h.hero.k), worn = c?.outfit < 2 ? h.hero.outfits[c.outfit].models[0] : -1;
+  const m = worn >= 0 ? worn : choice === 'auto' ? i.face : Number(choice);     // heroes speak in the clothes that were chosen for them
   voiceNow = i;
   if (m < 0) return showSound(i.n, 0, choice === '-1' ? '' : i.speaker ? `The model of ${i.speaker} is not in these folders: sound only` : 'The game files do not say who speaks this line');
   const me = ++busy;
@@ -528,8 +633,9 @@ async function showPictures(n, ofModel = false) {
     $('about').textContent = '';
   }
   say('Reading the pictures…');
+  const wear = ofModel ? wearOf(n) : '';
   try {
-    const { file, pictures, sprites } = await (await get('pictures/' + n)).json();
+    const { file, pictures, sprites } = await (await get('pictures/' + n + wear)).json();
     if (me !== busy) return;
     if (!ofModel) $('about').textContent = file;
     const stem = file.split(/[\\/]/).slice(-2).join('_').replace(/\.bin$/, '');
@@ -543,7 +649,7 @@ async function showPictures(n, ofModel = false) {
       im.style.aspectRatio = `${w} / ${h}`;
       im.alt = name;
       im.addEventListener('error', () => { text.textContent += ' · cannot be shown'; });
-      im.src = save.href = `api/picture/${n}/${k}?${started}`;
+      im.src = save.href = `api/picture/${n}/${k}${wear || '?'}&${started}`;
       save.download = `${stem}_${name}.png`;
       save.textContent = 'save';
       text.append(`${name} · ${w} × ${h}${relief ? ' · relief (normal map)' : ''} · `, save);

@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np
-import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_text, rof_voice
+import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_tables, rof_text, rof_voice
 
 ID = re.compile(r'_([0-9a-f]{4})([0-9a-f]{4})\.bin$')
 FOLDER = re.compile(r'\d+_[0-9a-f]{8}_([0-9a-f]{4})([0-9a-f]{4})$')
@@ -27,6 +27,8 @@ COSTUMES = 61                                                           # entry 
 DIFFER = .25                                                            # share of bone offsets that may differ. Measured: up to .19 for the right model, .62 and more for others
 HEROES = (range(500, 600), range(1000, 1100), range(1500, 1600))        # numbers of the heroes' models and movements
 ERRORS = (rof_faa.FaaError, rof_fsa.FsaError, rof_audio.AudioError, OSError, struct.error, ValueError, IndexError, KeyError, rof_scene.SceneError, rof_script.ScriptError, rof_voice.VoiceError)
+PART = re.compile(r'(?:^|/)part(\d+)(?:\.bin|/)')
+WEAR = re.compile(r'(?:\d\d){10}')                                      # chosen clothes, two digits each: four garments of the outfit, then rof_tables.SHARED
 
 
 class Item:
@@ -50,6 +52,7 @@ class Library:
         self.items, self.sets = [], collections.defaultdict(list)       # sets: (entry, number) -> [animation]
         self.motions = []                                              # [(path, motion, number, size)]
         self.clothes = collections.defaultdict(list)                   # entry -> [texture file]
+        self.garments = {}                                             # (entry, number of the file in it) -> file with clothes or glasses
         self.sprites = {}                                              # folder -> file that tells where small pictures lie
         self.scripts = {}                                              # id -> file
         known, seen, lines = {}, set(), collections.Counter()
@@ -70,8 +73,9 @@ class Library:
                         if (i := rof_scene.script_id(p)) is not None:
                             self.scripts.setdefault(i, path)
                         continue
-                    if kind == 'texture':
-                        if entry % LARGE == COSTUMES:
+                    if kind in ('texture', 'model') and entry % LARGE == COSTUMES:
+                        self.garments[entry, int(q[1]) if (q := PART.search(p)) else 0] = path
+                        if kind == 'texture':
                             self.clothes[entry].append(path)
                     if kind == 'sprites':
                         self.sprites[os.path.dirname(path)] = path
@@ -96,6 +100,8 @@ class Library:
                     name = rof_pack.name_of(os.path.abspath(path).replace(os.sep, '/'), kind, names) if names is not None else x.get('name') or ''
                     if m and kind == 'model':
                         number = int(m[2], 16)
+                        if entry % LARGE in range(52, 61):                # the heroes in their second outfit and in a costume have no name
+                            name = name or next((f'{h} ({o})' for h, x3 in zip(rof_tables.HEROES, rof_tables.HERO_MODELS) for o, x2 in zip(rof_tables.OUTFITS, x3) if x2 == number), '')
                         key = kind, m[0], int(x['size']), rof_pack.is_map('/' + p)
                     else:                                              # sounds: the whole id, or the entry if there is none
                         number = int(m[1] + m[2], 16) if m else entry
@@ -204,14 +210,69 @@ class Library:
         G.save(s)
         return s.getvalue()
 
+    # ---- clothes ----
+    @functools.lru_cache(1)
+    def wardrobe(self, archive):
+        """({(hero, list): files}, clothes) of rof_tables.py"""
+        if not os.path.isfile(archive):
+            raise ValueError(f'The clothes need the archive {archive}, which is not there. Start the viewer with --archive')
+        T, M = rof_tables.load(archive, 'en')
+        files = rof_tables.clothes_files(rof_tables.clothes_lists(archive)[0])
+        return files, rof_tables.clothes(T, M, files)
+
+    def outfits(self, archive):
+        """[{name, outfits: [{name, models: [place in the list or -1, the same in high resolution], slots: [[kind, position in the code, may be left out, [[number, name]]]]}]}]"""
+        items, out = self.wardrobe(archive)[1], []
+        for hero, models in enumerate(rof_tables.HERO_MODELS):
+            sets = []
+            for outfit, number in enumerate(models):
+                places = [next((n for n, i in enumerate(self.items) if i.kind == 'model' and i.number == number and any(e in range(52 + large, 61 + large) for e in i.entries)), -1) for large in (0, LARGE)]
+                own = ['costume'] if outfit == 2 else rof_tables.GARMENTS[hero % 2, outfit]
+                slots = [(k, p, outfit) for p, k in enumerate(own)] + [(k, p + 4, None) for p, (k, _) in enumerate(rof_tables.SHARED) if outfit < 2]
+                slots = [[k, p, k in ('glasses', 'headwear'), [[x[5], x[1]] for x in items if x[2] == hero and x[3] == o and x[4] == k]] for k, p, o in slots]
+                sets.append({'name': rof_tables.OUTFITS[outfit], 'models': places, 'slots': [x for x in slots if x[3]]})
+            out.append({'name': rof_tables.HEROES[hero], 'outfits': sets})
+        return out
+
+    def worn(self, item, wear, archive):
+        """([file with textures], [(node, model file)]) of the clothes in a code like 0102..., see WEAR"""
+        hero, outfit = next(((h, o) for h, m in enumerate(rof_tables.HERO_MODELS) for o, n in enumerate(m) if n == item.number), (None, None))
+        if hero is None:
+            raise ValueError('this model cannot change clothes')
+        files, entry = self.wardrobe(archive)[0], COSTUMES + (LARGE if min(item.entries) >= LARGE else 0)
+        code = [int(wear[i:i + 2]) for i in range(0, 20, 2)]
+        def pick(k, n):
+            have = files.get((hero, k), ())
+            if not have:
+                return None
+            part = have[n - 1 if 0 < n <= len(have) else 0]                # the game does the same with a number that is too high
+            if (entry, part) not in self.garments:
+                raise ValueError(f'The clothes are not in these folders. Extract entry {entry}, then start the viewer again')
+            return self.garments[entry, part]
+        if outfit == 2:
+            return [pick(0x5C, code[0])], []
+        first = (0x2C, 0x44)[outfit]
+        lists = [(first + 4 * i, code[i]) for i in range(4)] + [(first + 16, code[9]), (first + 20, 1), (0x1C, 1)] + [(k, code[4 + i]) for i, (_, k) in enumerate(rof_tables.SHARED[:3])]
+        things = [(node, pick(k, code[p])) for node, k, p in (('REGION_03', 0x14, 7), ('REGION_04', 0x18, 8)) if code[p]]      # the names are from the program (0x141a08788)
+        return [p for p in (pick(k, n) for k, n in lists) if p], [x for x in things if x[1]]
+
     # ---- models ----
     @functools.lru_cache(4)
-    def model(self, n):
-        """(Fsa, Body, glTF nodes, the .glb, textures that were not found)"""
+    def model(self, n, wear='', archive=''):
+        """(Fsa, Body, glTF nodes, the .glb, textures that were not found). wear: chosen clothes, see WEAR"""
         item = self.items[n]
         F = read(item.paths[0], rof_fsa.Fsa)
         G = rof_faa.Glb()
-        body = rof_faa.add_model(G, F, self.textures_for(F, item))
+        clothes, things = self.worn(item, wear, archive) if wear else ([], [])
+        body = rof_faa.add_model(G, F, self.textures_for(F, item, clothes))
+        if any(item.number == m[2] for m in rof_tables.HERO_MODELS):   # all costumes share a mesh with antlers and fur; the textures are clear where a costume has none
+            for m in G.j.get('materials', ()):
+                if 'baseColorTexture' in m['pbrMetallicRoughness']:
+                    m.setdefault('alphaMode', 'MASK')
+        for node, path in things:                                      # glasses and headwear get nodes after those of the body, so animations still fit
+            at = next((i for i, x in enumerate(body.nodes) if x['name'] == node), None)
+            if at is not None:
+                body.tris += rof_faa.add_model(G, read(path, rof_fsa.Fsa), parent=body.base + at).tris
         s = io.BytesIO()
         G.save(s)
         return F, body, G.j['nodes'], s.getvalue(), [x for x in body.missing if '@' not in x]
@@ -228,12 +289,14 @@ class Library:
                 pass
         return found
 
-    def textures_for(self, F, item):
+    def textures_for(self, F, item, clothes=()):
         """Files near the model, or with the heroes' clothes, that hold the textures it lacks"""
         path = item.paths[0]
         have = set(rof_fsa.textures(F))
         want = {k for keys in rof_fsa.materials(F).values() for k in keys if k and k not in have and '@' not in rof_fsa.texture_name(k)}
-        found, folder = [], os.path.dirname(path)
+        found, folder = [read(p, rof_fsa.Fsa) for p in clothes], os.path.dirname(path)
+        for x in found:
+            want -= set(rof_fsa.textures(x))
         for d in (folder, os.path.dirname(folder)):
             for p in sorted(rof_pack.files_in(d))[:400] if want and any(os.path.abspath(d).startswith(t + os.sep) for t in self.roots) else ():
                 if want and p != path and rof_pack.identify(p)[0] in ('model', 'texture'):
@@ -260,11 +323,12 @@ class Library:
             bones.setdefault(x['name'], (x['flags'] & 0xFFFF == 0x202 and x['parent'] is not None, np.array(struct.unpack_from('<3f', F.b, x['off'] + 0x60))))
         folders = {os.path.dirname(p) for p in item.paths}
         hero = next((r for r in HEROES if item.number in r), ())
+        first = next((m[0] for m in rof_tables.HERO_MODELS if item.number in m[1:]), None)     # a hero's movements are filed under the first model
         out, seen, fit, plan, near = [], set(), {}, [], collections.defaultdict(list)     # fit: set number -> does it fit this model
         for (entry, number), motions in sorted(self.sets.items()):
             named = [m for m in motions if (f := FOLDER.search(os.path.dirname(self.motions[m][0]))) and f[1] in ('ffff', 'fffe')]
             own = [m for m in motions if os.path.dirname(self.motions[m][0]) in folders or m in named and number == item.number]
-            rest = [m for m in motions if m not in own and m not in named] if (entry in item.entries or number in hero) and (entry, number) not in self.people else []
+            rest = [m for m in motions if m not in own and (m not in named or number == first)] if (entry in item.entries or number in hero) and (entry, number) not in self.people else []
             near[number] += rest
             plan.append((entry, number, own, rest))
         for entry, number, own, rest in plan:
@@ -327,7 +391,7 @@ class Library:
 
     # ---- pictures ----
     @functools.lru_cache(6)
-    def textures(self, n):
+    def textures(self, n, wear='', archive=''):
         """[Texture] of a file with textures, or of a model; [] for a PNG"""
         item = self.items[n]
         with open(item.paths[0], 'rb') as f:
@@ -338,16 +402,20 @@ class Library:
         out = rof_fsa.textures(F)
         if item.kind == 'model':                                       # also those from other files, such as clothes
             used = {k for keys in rof_fsa.materials(F).values() for k in keys if k}
-            for other in self.textures_for(F, item):
+            clothes, things = self.worn(item, wear, archive) if wear else ([], [])
+            for other in self.textures_for(F, item, clothes):
                 for k, t in rof_fsa.textures(other).items():
                     if k in used:
                         out.setdefault(k, t)
+            for _, p in things:
+                for k, t in rof_fsa.textures(read(p, rof_fsa.Fsa)).items():
+                    out.setdefault(k, t)
         return sorted(out.values(), key=lambda t: t.is_normal)
 
-    def pictures(self, n):
+    def pictures(self, n, wear='', archive=''):
         """{pictures: [name, width, height, is it a normal map], sprites: [left, top, right, bottom] in the first one, from 0 to 1}"""
         path, boxes = self.items[n].paths[0], []
-        T = self.textures(n)
+        T = self.textures(n, wear, archive)
         if not T and self.items[n].kind == 'picture':
             from PIL import Image
             with Image.open(path) as im:
@@ -363,8 +431,8 @@ class Library:
                 boxes = [struct.unpack_from('<4f', b, 32 + 28 * k) for k in range(count)]
         return {'file': path, 'pictures': [[t.name, t.images[0].width, t.images[0].height, bool(t.is_normal)] for t in T], 'sprites': boxes}
 
-    def picture(self, n, k):
-        T = self.textures(n)
+    def picture(self, n, k, wear='', archive=''):
+        T = self.textures(n, wear, archive)
         if not T and k == 0:
             return read(self.items[n].paths[0], bytes)
         return png(T[k].png())
@@ -533,7 +601,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         try:
             if path.startswith('/api/'):
-                return self.api(path[5:].split('/'))
+                wear = re.search(r'[?&]wear=(\w*)', self.path)
+                return self.api(path[5:].split('/'), wear[1] if wear else '')
             if path == '/':
                 path = '/index.html'
             if path not in STATIC:
@@ -545,13 +614,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ERRORS as x:
             self.answer(500, 'application/json', json.dumps({'error': str(x) or type(x).__name__}).encode())
 
-    def api(self, part):
+    def api(self, part, wear):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
+        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
+        if wear and not (what in ('model', 'info', 'pictures', 'picture') and WEAR.fullmatch(wear)):
+            return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
+        more = (wear, self.server.studio.archive) if wear else ()
         if what in ('scenes', 'scene', 'film'):
             return self.scene(what, *numbers)
         fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'icon': ('picture',), 'icons': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
@@ -568,17 +640,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, 'application/json', json.dumps(L.voices()).encode())
         if what in ('pictures', 'picture', 'thumb', 'icon', 'icons'):
             with L.painters:
-                data = getattr(L, what)(*numbers)
+                data = getattr(L, what)(*numbers, *more)
             if what == 'pictures':
                 return self.answer(200, 'application/json', json.dumps(data).encode())
             if data is None:
                 return self.answer(404, 'text/plain', b'not found')
             return self.answer(200, 'application/zip' if what == 'icons' else 'image/png', data, {'Cache-Control': 'private, max-age=3600'})     # the page adds the time of its start to the address
         with L.lock:
-            if what == 'model':
-                kind, data = 'model/gltf-binary', L.model(*numbers)[3]
+            if what == 'outfits':
+                kind, data = 'application/json', json.dumps(L.outfits(self.server.studio.archive)).encode()
+            elif what == 'model':
+                kind, data = 'model/gltf-binary', L.model(*numbers, *more)[3]
             elif what == 'info':
-                kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers)[1].tris}).encode()
+                kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers, *more)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers, *more)[1].tris}).encode()
             elif what == 'animations':
                 kind, data = 'application/json', json.dumps(L.animations(*numbers)).encode()
             elif what == 'voice':
