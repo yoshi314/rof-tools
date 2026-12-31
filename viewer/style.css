@@ -7,8 +7,8 @@ nav { width: 320px; flex: none; border-right: 1px solid var(--line); padding: 10
 aside { width: 220px; flex: none; border-left: 1px solid var(--line); padding: 10px; }
 h1, h2 { font-size: 15px; margin: 0; }
 p { margin: 0; color: var(--dim); }
-#kinds { display: flex; gap: 4px; }
-#kinds button { flex: 1; }
+#kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+#kinds button { flex: 1 1 30%; }
 button, input[type=search], select { background: #2a2e36; color: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; font: inherit; }
 button { cursor: pointer; }
 button:hover { background: #363b45; }
@@ -35,3 +35,19 @@ main { flex: 1; position: relative; min-width: 0; }
 #subtitle { position: absolute; left: 10%; right: 10%; bottom: 96px; text-align: center; white-space: pre-line; color: #fff; font-size: clamp(15px, 2.2vw, 30px); text-shadow: 0 0 4px #000, 0 1px 3px #000; pointer-events: none; }
 main:fullscreen { background: #000; }
 main:fullscreen #title, main:fullscreen #view { display: none; }
+#gallery { position: absolute; inset: 0; padding: 64px 14px 14px; overflow: auto; background: var(--back); }
+#gallery-bar { min-height: 32px; }
+#title { z-index: 1; }
+#tiles { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+figure { margin: 0; max-width: 100%; }
+figure > div { position: relative; width: fit-content; max-width: 100%; cursor: zoom-in; background: repeating-conic-gradient(#555 0 25%, #777 0 50%) 0 0 / 20px 20px; }
+figure img { display: block; max-width: 100%; max-height: 380px; min-height: 16px; }
+.single img { max-height: calc(100vh - 150px); }
+figure.big { max-width: none; }
+figure.big > div { max-width: none; cursor: zoom-out; }
+figure.big img { max-width: none; max-height: none; }
+figcaption { color: var(--dim); margin-top: 4px; overflow-wrap: anywhere; }
+figcaption a { color: #79b4f0; }
+#tiles i { position: absolute; border: 1px solid #ff3bd0; font: 10px/1 system-ui; color: #ff3bd0; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+li button:has(img) { display: grid; grid-template-columns: 52px 1fr; gap: 0 10px; align-items: center; }
+li img { grid-row: span 2; width: 52px; height: 40px; object-fit: contain; background: #555; }

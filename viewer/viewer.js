@@ -101,6 +101,7 @@ function lookAtModel() {
 }
 
 function clearModel() {
+  closeGallery();
   endFilm();
   stopAnimation();
   if (model) {
@@ -130,8 +131,26 @@ async function showModel(n) {
   const me = ++busy;
   $('sound').hidden = true;
   $('audio').pause();
+  closeGallery();
+  seen = n;
   say('Converting the model…');
   try {
+    const info = await putModel(n, me);
+    if (!info) return;
+    const status = $('status').textContent;
+    showAnimations(n, []);
+    if (!status) say('Looking for animations…');
+    const list = await (await get('animations/' + n)).json();
+    if (me !== busy) return;
+    say(status);
+    showAnimations(n, list);
+  } catch (e) {
+    if (me === busy) { clearModel(); fail(e); }
+  }
+}
+
+// Load a model and show it. Returns nothing if something else was clicked meanwhile.
+async function putModel(n, me) {
     const data = await (await get('model/' + n)).arrayBuffer();
     if (me !== busy) return;
     const gltf = await new GLTFLoader().parseAsync(data, '');
@@ -155,16 +174,7 @@ async function showModel(n) {
     const heroes = info.missing.some(x => x.startsWith('ZS')) && !info.clothes;
     say(!info.missing.length ? '' : heroes ? 'The textures of the clothes are missing. Extract entry 61 too, then start the viewer again.'
       : `${info.missing.length} textures are not in the extracted files near this model`);
-    const status = $('status').textContent;
-    showAnimations(n, []);
-    if (!status) say('Looking for animations…');
-    const list = await (await get('animations/' + n)).json();
-    if (me !== busy) return;
-    say(status);
-    showAnimations(n, list);
-  } catch (e) {
-    if (me === busy) { clearModel(); fail(e); }
-  }
+    return info;
 }
 
 const meshesOf = o => o.isMesh ? [o] : o.children.filter(c => c.isMesh && !nodes.includes(c));
@@ -211,6 +221,7 @@ function stopAnimation() {
 
 async function playAnimation(n, m) {
   const me = ++busy;
+  closeGallery();
   say('Converting the animation…');
   try {
     const answer = await get(`animation/${n}/${m}`), data = await answer.arrayBuffer();
@@ -332,6 +343,7 @@ async function showScene(n) {
     $('language').value = state.languages.includes(wanted) ? wanted : '';
     $('view').hidden = $('player').hidden = $('film').hidden = $('game-label').hidden = false;
     $('game-label').hidden = !eye;
+    $('textures').hidden = true;
     $('follow-label').hidden = true;
     $('game').checked = Boolean(eye);
     say('');
@@ -347,6 +359,9 @@ function endFilm() {
   film = null;
   if (gridBefore !== null) $('grid').checked = gridBefore;
   gridBefore = null;
+  $('textures').hidden = false;
+  $('face-label').hidden = true;
+  for (const x of document.querySelectorAll('.scene-only')) x.hidden = false;
   $('film').hidden = $('subtitle').hidden = $('game-label').hidden = true;
   $('follow-label').hidden = false;
 }
@@ -375,6 +390,10 @@ function showFilm(step) {
     // the clock of the sound moves in small steps: only correct a real difference
     if (a && !a.ended && !a.paused && Math.abs(a.currentTime - f.time) > .06) f.time = a.currentTime;
     if (f.time >= f.length) { f.time = f.length; playFilm(false); }
+  }
+  if (f.idle) {                                    // Sullivan's first two frames are in another place: leave out the start
+    const d = f.idle.getClip().duration, skip = d > 1 ? .1 : 0;
+    f.idle.time = skip + f.time % (d - skip || 1);
   }
   if (action) { action.time = Math.min(f.time, clip.duration - 1e-4); mixer.update(0); }
   if (f.camera && $('game').checked) {
@@ -417,9 +436,145 @@ $('game').addEventListener('change', () => {          // the free camera starts 
   controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(300));
 });
 
+// ---- voices with a face ----
+let voiceNow = null, voiceModel = { n: -1, model: null, idle: null };
+
+async function showVoice(i) {
+  const choice = $('face').value || 'auto', m = choice === 'auto' ? i.face : Number(choice);
+  voiceNow = i;
+  if (m < 0) return showSound(i.n, 0, choice === '-1' ? '' : i.speaker ? `The model of ${i.speaker} is not in these folders: sound only` : 'The game files do not say who speaks this line');
+  const me = ++busy;
+  $('sound').hidden = document.querySelector('aside').hidden = true;
+  $('audio').pause();
+  closeGallery();
+  try {
+    let note = '';
+    const fresh = voiceModel.n !== m || !model || voiceModel.model !== model;
+    endFilm();
+    if (fresh) {
+      say('Converting the model…');
+      if (!await putModel(m, me)) return;
+      note = $('status').textContent;
+      say('Converting the voice…');
+      seen = m;
+      const mine = voiceModel = { n: m, model, idle: null };
+      const list = await (await get('animations/' + m)).json();        // movement 1 is standing
+      const stand = list.find(x => x[2] === 1);
+      if (stand) mine.idle = await get(`animation/${m}/${stand[0]}`).then(r => r.arrayBuffer()).catch(() => null);
+      if (me !== busy) return;
+    }
+    say('Converting the voice…');
+    const [face, sound] = await Promise.all([get(`voice/${i.n}/${m}`).then(r => r.arrayBuffer()), get(`sound/${i.n}/0`).then(r => r.blob())]);
+    if (me !== busy) return;
+    const audio = new Audio(URL.createObjectURL(sound));
+    await new Promise(r => { audio.onloadedmetadata = audio.onerror = r; });
+    if (me !== busy) { URL.revokeObjectURL(audio.src); return; }
+    stopAnimation();
+    clip = readClip(face);
+    mixer = new THREE.AnimationMixer(model);
+    action = mixer.clipAction(clip);
+    action.play();
+    let idle = null;
+    if (voiceModel.idle) {
+      const stand = readClip(voiceModel.idle), used = new Set(clip.tracks.map(t => t.name));
+      stand.tracks = stand.tracks.filter(t => !used.has(t.name));      // the voice moves the face
+      idle = mixer.clipAction(stand);
+      idle.play();
+    }
+    film = { audio, idle, camera: null, time: 0, paused: true, length: audio.duration || clip.duration, lines: [] };
+    $('time').max = film.length || 1;
+    showFilm(0);
+    if (fresh) lookAtFace();
+    $('about').textContent = i.small;
+    $('player').hidden = $('film').hidden = $('face-label').hidden = false;
+    for (const x of document.querySelectorAll('.scene-only')) x.hidden = true;
+    say(note);
+    playFilm(true);
+  } catch (e) {
+    if (me === busy) showSound(i.n, 0, e.message.includes('no mouth shapes') ? 'This model has no mouth shapes: sound only' : 'No face: ' + e.message);
+  }
+}
+
+// Look at the points that the shapes of the face move: from the mouth to the eyes
+function lookAtFace() {
+  const box = new THREE.Box3(), p = new THREE.Vector3();
+  model.updateMatrixWorld(true);
+  model.traverse(o => {
+    const shapes = o.isMesh && o.geometry.morphAttributes.position;
+    if (!(shapes?.length >= 6)) return;                                // fewer: something else, like Sullivan's belt
+    const size = Math.max(...shapes.map(x => x.array.reduce((m, v) => Math.max(m, Math.abs(v)), 0)));
+    for (let i = 0; i < o.geometry.attributes.position.count; i++)
+      if (shapes.some(x => Math.hypot(x.getX(i), x.getY(i), x.getZ(i)) > size * .1)) box.expandByPoint(o.getVertexPosition(i, p).applyMatrix4(o.matrixWorld));
+  });
+  if (box.isEmpty()) return;
+  const ball = box.getBoundingSphere(new THREE.Sphere());
+  controls.target.copy(ball.center);
+  camera.position.copy(ball.center).add(new THREE.Vector3(.25, .05, 1).normalize().multiplyScalar(ball.radius * 2.6 / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect)));
+  last = null;
+}
+$('face').addEventListener('change', () => { if (voiceNow) showVoice(voiceNow); });
+$('with-face').addEventListener('click', () => { $('face').value = 'auto'; showVoice(voiceNow); });
+
+// ---- pictures ----
+const started = Date.now();                         // makes the addresses of this visit different, so that the browser may keep the pictures
+let seen = null;
+
+async function showPictures(n, ofModel = false) {
+  const me = ++busy;
+  if (!ofModel) {
+    clearModel();
+    $('view').hidden = document.querySelector('aside').hidden = $('sound').hidden = true;
+    $('audio').pause();
+    $('about').textContent = '';
+  }
+  say('Reading the pictures…');
+  try {
+    const { file, pictures, sprites } = await (await get('pictures/' + n)).json();
+    if (me !== busy) return;
+    if (!ofModel) $('about').textContent = file;
+    $('tiles').className = pictures.length === 1 ? 'single' : '';
+    $('tiles').replaceChildren(...pictures.map(([name, w, h, relief], k) => {
+      const f = document.createElement('figure'), box = document.createElement('div'), im = new Image(), text = document.createElement('figcaption'), save = document.createElement('a');
+      im.loading = 'lazy';
+      im.width = w;                                 // the space is there before the picture
+      im.height = h;
+      im.style.width = im.style.height = 'auto';
+      im.style.aspectRatio = `${w} / ${h}`;
+      im.alt = name;
+      im.addEventListener('error', () => { text.textContent += ' · cannot be shown'; });
+      im.src = save.href = `api/picture/${n}/${k}?${started}`;
+      save.download = `${file.split(/[\\/]/).slice(-2).join('_').replace(/\.bin$/, '')}_${name}.png`;
+      save.textContent = 'save';
+      text.append(`${name} · ${w} × ${h}${relief ? ' · relief (normal map)' : ''} · `, save);
+      box.append(im);
+      if (!k) sprites.forEach(([l, t, r, b], i) => {
+        const mark = document.createElement('i');
+        Object.assign(mark.style, { left: l * 100 + '%', top: t * 100 + '%', width: (r - l) * 100 + '%', height: (b - t) * 100 + '%' });
+        mark.title = `${i}: ${Math.round((r - l) * w)} × ${Math.round((b - t) * h)}`;
+        mark.hidden = !$('boxes').checked;
+        box.append(mark);
+      });
+      box.addEventListener('click', () => f.classList.toggle('big'));
+      f.append(box, text);
+      return f;
+    }));
+    $('boxes-label').hidden = !sprites.length;
+    $('back').hidden = !ofModel;
+    $('gallery').hidden = false;
+    $('gallery').scrollTo(0, 0);
+    say(pictures.length ? '' : 'This model has no textures of its own');
+  } catch (e) {
+    if (me === busy) fail(e);
+  }
+}
+function closeGallery() { $('gallery').hidden = true; $('tiles').replaceChildren(); }
+$('back').addEventListener('click', () => { closeGallery(); say(''); });
+$('textures').addEventListener('click', () => showPictures(seen, true));
+$('boxes').addEventListener('change', () => { for (const i of $('tiles').querySelectorAll('i')) i.hidden = !$('boxes').checked; });
+
 // ---- sounds ----
 let heard = 0;
-async function showSound(n, pair = 0) {
+async function showSound(n, pair = 0, note = '') {
   const me = ++busy;
   heard = n;
   clearModel();
@@ -436,7 +591,8 @@ async function showSound(n, pair = 0) {
     $('pairs').hidden = r.headers.get('X-Channels') !== '4';
     for (const b of $('pairs').children) b.setAttribute('aria-pressed', Number(b.dataset.pair) === pair);
     $('sound').hidden = false;
-    say('');
+    $('with-face').hidden = kind !== 'voice' || $('face').value !== '-1';
+    say(note);
     $('audio').play().catch(() => {});             // the browser may want a click first
   } catch (e) {
     if (me === busy) fail(e);
@@ -460,6 +616,23 @@ function row(text, small) {
 }
 const titleOf = i => i.kind === 'scene' ? `${i.name} · scene ${i.number}` : i.name || `${i.kind[0].toUpperCase()}${i.kind.slice(1)} ${i.kind === 'model' ? i.number : i.id}`;
 
+let voicesAsked = false, voicesHere = false;
+async function askVoices() {
+  voicesAsked = true;
+  const { voices, faces } = await (await get('voices')).json(), of = new Map(items.filter(i => i.kind === 'voice').map(i => [i.n, i]));
+  for (const [n, speaker, where, language, face] of voices) {
+    const i = of.get(n);
+    Object.assign(i, { speaker, where, language, face, name: speaker || 'Unknown speaker', small: [language, where, i.id].filter(Boolean).join(' · ') });
+    i.text = `${i.name} ${i.small} ${i.text}`.toLowerCase();
+  }
+  const order = i => (i.speaker ? '0' : '1') + i.name, mine = items.filter(i => i.kind === 'voice');
+  mine.sort((a, b) => order(a).localeCompare(order(b)) || a.id.localeCompare(b.id) || a.language.localeCompare(b.language));
+  items = [...items.filter(i => i.kind !== 'voice'), ...mine];
+  $('face').replaceChildren(new Option('of the speaker', 'auto'), new Option('none, sound only', '-1'), ...faces.map(([n, name]) => new Option(name, n)));
+  voicesHere = true;
+  showList();
+}
+
 let scenesAsked = false, scenesHere = false;
 async function askScenes() {
   scenesAsked = true;
@@ -471,6 +644,12 @@ async function askScenes() {
 }
 
 function showList() {
+  if (kind === 'voice' && !voicesHere) {
+    $('list').replaceChildren();
+    $('count').textContent = 'Reading who speaks…';
+    if (!voicesAsked) askVoices().catch(e => { voicesAsked = false; fail(e); });
+    return;
+  }
   if (kind === 'scene' && !scenesHere) {
     $('list').replaceChildren();
     $('count').textContent = 'Reading the scenes…';
@@ -482,13 +661,14 @@ function showList() {
   $('count').textContent = kind === 'scene' && $('list').dataset.hint || `${hits.length.toLocaleString('en')} ${kind === 'scene' ? 'scene' : 'file'}${hits.length === 1 ? '' : 's'}` + (hits.length > ROWS ? `, the first ${ROWS} are shown` : '');
   $('list').replaceChildren(...hits.slice(0, ROWS).map(i => {
     const where = i.entries?.slice(0, 3).join(', ') + (i.copies > 3 ? '…' : '');
-    const li = row(titleOf(i), kind === 'scene' ? `${Math.floor(i.seconds / 60)}:${String(Math.floor(i.seconds % 60)).padStart(2, '0')}${i.who && ' · ' + i.who}` : `${i.kind === 'model' && i.name ? i.number + ' · ' : ''}${amount(i.size)} · entry ${where}`), b = li.firstChild;
+    const li = row(titleOf(i), kind === 'voice' ? i.small : kind === 'scene' ? `${Math.floor(i.seconds / 60)}:${String(Math.floor(i.seconds % 60)).padStart(2, '0')}${i.who && ' · ' + i.who}` : `${i.kind === 'model' && i.name ? i.number + ' · ' : ''}${amount(i.size)}${kind === 'picture' ? '' : ' · entry ' + where}`), b = li.firstChild;
+    if (kind === 'picture') { const im = new Image(); im.loading = 'lazy'; im.alt = ''; im.src = `api/thumb/${i.n}?${started}`; b.prepend(im); }
     if (i === chosen) b.setAttribute('aria-current', true);
     b.addEventListener('click', () => {
       chosen = i;
       mark($('list'), b);
       document.querySelector('h1').textContent = titleOf(i);
-      ({ model: showModel, scene: showScene }[i.kind] ?? (n => showSound(n)))(i.n);
+      ({ model: showModel, scene: showScene, picture: n => showPictures(n), voice: () => showVoice(i) }[i.kind] ?? (n => showSound(n)))(i.n);
     });
     return li;
   }));
@@ -504,7 +684,7 @@ for (const b of $('kinds').children) b.addEventListener('click', () => {
 try {
   items = (await (await get('list')).json()).map(([kind, number, name, size, entries, copies], n) => {
     const id = number.toString(16).padStart(8, '0');
-    return { n, kind, number, name, size, entries, copies, id, large: entries[0] >= LARGE, text: `${name} ${number} ${kind === 'model' ? '' : id} ${entries.join(' ')}`.toLowerCase() };
+    return { n, kind, number, name, size, entries, copies, id, large: entries[0] >= LARGE, text: `${name} ${kind === 'picture' ? '' : number} ${kind === 'model' || kind === 'picture' ? '' : id} ${entries.join(' ')}`.toLowerCase() };
   });
   if (!items.some(i => i.large)) $('large-label').hidden = true;
   if (!items.some(i => !i.large)) $('large').checked = true;

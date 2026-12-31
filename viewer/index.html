@@ -15,6 +15,7 @@
     <button data-kind="model" aria-pressed="true">Models</button>
     <button data-kind="sound" aria-pressed="false">Sounds</button>
     <button data-kind="voice" aria-pressed="false">Voices</button>
+    <button data-kind="picture" aria-pressed="false">Pictures</button>
     <button data-kind="scene" aria-pressed="false">Scenes</button>
   </div>
   <input id="search" type="search" placeholder="Name, number or entry" aria-label="Search">
@@ -26,6 +27,7 @@
   <div id="stage"></div>
   <div id="title"><h1>Choose a file on the left</h1><p id="about"></p></div>
   <div id="view" hidden>
+    <button id="textures">Textures</button>
     <button id="reset">Reset view</button>
     <label id="game-label" hidden><input id="game" type="checkbox" checked> game camera</label>
     <label id="follow-label"><input id="follow" type="checkbox" checked> follow</label>
@@ -39,14 +41,20 @@
     <output id="clock"></output>
     <label>speed <select id="speed"><option>0.25<option>0.5<option selected>1<option>2</select></label>
     <span id="film" hidden>
-      <label>speech <select id="speech"><option value="0">English<option value="1">Japanese</select></label>
-      <label>subtitles <select id="language"></select></label>
+      <label id="face-label" hidden>face <select id="face"></select></label>
+      <label class="scene-only">speech <select id="speech"><option value="0">English<option value="1">Japanese</select></label>
+      <label class="scene-only">subtitles <select id="language"></select></label>
       <button id="full">Full screen</button>
     </span>
   </div>
   <div id="sound" hidden>
     <div id="pairs" hidden><button data-pair="0" aria-pressed="true">Recording 1</button><button data-pair="1" aria-pressed="false">Recording 2</button></div>
     <audio id="audio" controls></audio>
+    <button id="with-face" hidden>Show the face again</button>
+  </div>
+  <div id="gallery" hidden>
+    <div id="gallery-bar"><button id="back" hidden>Back to the model</button> <label id="boxes-label" hidden><input id="boxes" type="checkbox"> outline the single pictures</label></div>
+    <div id="tiles"></div>
   </div>
   <p id="status" role="status"></p>
 </main>

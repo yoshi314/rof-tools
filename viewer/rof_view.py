@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Look at extracted Resonance of Fate models, animations, sounds and cutscenes in a web browser.
+"""Look at extracted Resonance of Fate models, animations, sounds, pictures and cutscenes in a web browser.
 
 usage: rof_view.py DIR... [--port 8000] [--names models.csv] [--archive 0000.bin] [--scenes DIR]
 
@@ -15,25 +15,25 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np
-import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_text
+import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_text, rof_voice
 
 ID = re.compile(r'_([0-9a-f]{4})([0-9a-f]{4})\.bin$')
 FOLDER = re.compile(r'\d+_[0-9a-f]{8}_([0-9a-f]{4})([0-9a-f]{4})$')
 MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
-KINDS = ('model', 'sound', 'voice')
+KINDS = ('model', 'sound', 'voice', 'picture')                         # a picture is a file with textures, or a PNG
 LANGS = rof_text.LANGS
 LARGE = 100000                                                          # added to the entry number for the high-resolution version
 COSTUMES = 61                                                           # entry with the textures of the heroes' clothes; 100061 in high resolution
 DIFFER = .25                                                            # share of bone offsets that may differ. Measured: up to .19 for the right model, .62 and more for others
 HEROES = (range(500, 600), range(1000, 1100), range(1500, 1600))        # numbers of the heroes' models and movements
-ERRORS = (rof_faa.FaaError, rof_fsa.FsaError, rof_audio.AudioError, OSError, struct.error, ValueError, IndexError, KeyError, rof_scene.SceneError, rof_script.ScriptError)
+ERRORS = (rof_faa.FaaError, rof_fsa.FsaError, rof_audio.AudioError, OSError, struct.error, ValueError, IndexError, KeyError, rof_scene.SceneError, rof_script.ScriptError, rof_voice.VoiceError)
 
 
 class Item:
     """One thing in the list. The archive holds many files several times: paths and entries have all the copies."""
     def __init__(self, kind, number, size, name):
         self.kind, self.number, self.size, self.name = kind, number, size, name
-        self.paths, self.entries = [], set()
+        self.paths, self.entries, self.language = [], set(), ''
 
 
 def listings(folders):
@@ -46,17 +46,19 @@ def listings(folders):
 
 class Library:
     def __init__(self, folders, names=None):
+        self.all_names = names or {}                                   # (file id, is it a map) -> name
         self.items, self.sets = [], collections.defaultdict(list)       # sets: (entry, number) -> [animation]
         self.motions = []                                              # [(path, motion, number, size)]
         self.clothes = collections.defaultdict(list)                   # entry -> [texture file]
+        self.sprites = {}                                              # folder -> file that tells where small pictures lie
         self.scripts = {}                                              # id -> file
-        known, seen = {}, set()
+        known, seen, lines = {}, set(), collections.Counter()
         for d in listings(folders):
             real = os.path.realpath(d)
             with open(os.path.join(d, 'files.csv'), newline='', encoding='utf-8') as f:
                 for x in csv.DictReader(f):
                     p, kind = x['file'], x['kind']
-                    if kind not in (*KINDS, 'animation', 'texture', 'script'):
+                    if kind not in (*KINDS, 'animation', 'texture', 'image', 'sprites', 'script'):
                         continue
                     path = os.path.join(d, *p.split('/'))
                     if (real, p) in seen:                              # the same folder given twice
@@ -71,6 +73,19 @@ class Library:
                     if kind == 'texture':
                         if entry % LARGE == COSTUMES:
                             self.clothes[entry].append(path)
+                    if kind == 'sprites':
+                        self.sprites[os.path.dirname(path)] = path
+                        continue
+                    if kind in ('texture', 'image'):
+                        q = re.match(r'part(\d{4})\.bin$|(\d{4})_', os.path.basename(p))
+                        q = int(q[1] or q[2]) if q else 0
+                        folder = re.match(r'(?:.*/)?(\d{4})_[0-9a-f_]+/[^/]*$', p)     # a package in the entry
+                        n = f'{int(folder[1])}.{q}' if folder else str(q)
+                        title = f"{'Clothes of the heroes' if entry % LARGE == COSTUMES else f'Entry {entry}'}, picture {n}"
+                        i = Item('picture', entry * 10000 + q, int(x['size']), title)
+                        i.paths.append(path)
+                        i.entries.add(entry)
+                        self.items.append(i)
                         continue
                     m = ID.search(p)
                     if kind == 'animation':
@@ -85,15 +100,22 @@ class Library:
                     else:                                              # sounds: the whole id, or the entry if there is none
                         number = int(m[1] + m[2], 16) if m else entry
                         key = kind, m[0] if m else p, int(x['size']), entry
+                        if kind == 'voice' and m:
+                            lines[entry, number] += 1                  # a line of a cutscene is there twice
+                            language = language_of(entry, lines[entry, number])
+                            key = kind, number, int(x['size']), language, entry >= LARGE
                     if key not in known:
                         known[key] = Item(kind, number, int(x['size']), name)
                         self.items.append(known[key])
+                        if kind == 'voice' and m:
+                            known[key].language = language
                     known[key].paths.append(path)
                     known[key].entries.add(entry)
                     known[key].name = known[key].name or name
         self.people = {(e, i.number) for i in self.items if i.kind == 'model' for e in i.entries}     # a set with the number of a model in its entry is for that model
-        self.scenes, self.scenes_read = [], threading.Event()
-        self.items.sort(key=lambda i: (KINDS.index(i.kind), not i.name, i.name.lower(), i.number, min(i.entries), i.size))
+        self.scenes, self.speakers, self.names, self.scenes_read = [], {}, {}, threading.Event()
+        self.items.sort(key=lambda i: (KINDS.index(i.kind), not i.name, '' if i.kind == 'picture' else i.name.lower(), i.number, min(i.entries), i.size))
+        self.painters = threading.Semaphore(4)
         self.lock = threading.RLock()                                  # one conversion at a time
 
     def listing(self):
@@ -101,7 +123,8 @@ class Library:
 
     # ---- cutscenes ----
     def read_scenes(self):
-        """Fill self.scenes with (script id, number of the scene, title, seconds, who is in it). Takes a few seconds."""
+        """Fill self.scenes with (script id, number of the scene, title, seconds, who is in it), and self.speakers with
+        {number of a voice: (model of the speaker or None, scene)}. Takes a few seconds."""
         try:
             maps, who, out = {}, {}, []
             for i in self.items:
@@ -109,6 +132,7 @@ class Library:
                     maps.setdefault(i.number, i.name)
                 elif i.kind == 'model' and i.name:
                     who.setdefault(i.number, i.name.split(' / ')[0])
+            self.names = who
             for script, path in sorted(self.scripts.items()):
                 try:
                     found = rof_scene.scenes(read(path, rof_script.Script))
@@ -118,9 +142,67 @@ class Library:
                     models = [int(x[6:], 16) for w in s.objects() if (x := s.names.get(w, '')).startswith('model ')]
                     people = dict.fromkeys(who[m & 0xFFFF] for m in models if m >> 16 == 0 and m in who)
                     out.append((script, n, maps.get(script) or 'map %d' % script, s.length / 60, ', '.join(people)))
+                    for x in s.lines:
+                        name = s.names.get((x.args[1].kind, x.args[1].value), '')
+                        self.speakers.setdefault(x.args[3].value & 0xFFFFFFFF, (int(name[6:], 16) if name.startswith('model ') else None, f'{out[-1][2]} · scene {n}'))
             self.scenes = out
         finally:
             self.scenes_read.set()
+
+    # ---- voices ----
+    @functools.cached_property
+    def faces(self):
+        """{number of a model: its place in the list}, without maps and high-resolution versions; the most detailed one if there are several"""
+        out = {}
+        for n, i in enumerate(self.items):
+            if i.kind == 'model' and min(i.entries) < LARGE and not rof_pack.is_map(i.paths[0].replace(os.sep, '/')):
+                if i.number not in out or i.size > self.items[out[i.number]].size:
+                    out[i.number] = n
+        return out
+
+    def voices(self):
+        """{voices: [place in the list, speaker, scene, language, place of the speaker's model or -1], faces: [place, name] of all speakers}"""
+        out, faces = [], {}
+        for n, i in enumerate(self.items):
+            if i.kind != 'voice':
+                continue
+            who, scene = self.speakers.get(i.number, (None, '')) if i.language else (None, '')     # no language: the file has no id
+            if who is None and i.language and not scene and i.number & 0xFFFF >= 500:  # outside cutscenes the lower half is the speaker's model
+                who = i.number & 0xFFFF
+            face = self.faces.get(who, -1)
+            name = '' if who is None else self.names.get(who) or self.all_names.get((who + 0x10000, False), '').split(' / ')[0] or 'Person %d' % who
+            if face >= 0:
+                faces[face] = name
+            out.append((n, name, scene, i.language, face))
+        return {'voices': out, 'faces': sorted(faces.items(), key=lambda x: x[1])}
+
+    @functools.lru_cache(1)
+    def expressions(self, archive):
+        """The table that tells the expression of each line, or None"""
+        found, (entry, file) = [], rof_scene.FACES
+        def save(path, typ, head, e):
+            if path == file:
+                found.append(bytes(rof_pack.Z.decompress(e) if e[:3] == b'SLZ' else e))
+        if os.path.isfile(archive):
+            try:
+                for _, e in rof_pack.parts(rof_pack.read_entry(archive, entry)):
+                    rof_pack.search(e, None, '', [], save)
+            except (*ERRORS, SystemExit):
+                pass
+        return found[0] if found else None
+
+    def voice(self, n, m, archive):
+        """The movement of the mouth and the expression of a line, for a model; like animation()"""
+        F, body, nodes, _, _ = self.model(m)
+        line = self.items[n]
+        V = rof_voice.read(line.paths[0], self.expressions(archive), line.number)
+        G = rof_faa.Glb()
+        G.j['nodes'] = nodes
+        rof_faa.add_animations(G, F, body, [], voices=[('voice', V)])
+        G.j['nodes'] = []
+        s = io.BytesIO()
+        G.save(s)
+        return s.getvalue()
 
     # ---- models ----
     @functools.lru_cache(4)
@@ -243,6 +325,64 @@ class Library:
         G.save(s)
         return s.getvalue(), info[0][5]
 
+    # ---- pictures ----
+    @functools.lru_cache(6)
+    def textures(self, n):
+        """[Texture] of a file with textures, or of a model; [] for a PNG"""
+        item = self.items[n]
+        with open(item.paths[0], 'rb') as f:
+            data = f.read()
+        if data[:4] == b'\x89PNG':
+            return []
+        F = rof_fsa.Fsa(data)
+        out = rof_fsa.textures(F)
+        if item.kind == 'model':                                       # also those from other files, such as clothes
+            used = {k for keys in rof_fsa.materials(F).values() for k in keys if k}
+            for other in self.textures_for(F, item):
+                for k, t in rof_fsa.textures(other).items():
+                    if k in used:
+                        out.setdefault(k, t)
+        return sorted(out.values(), key=lambda t: t.is_normal)
+
+    def pictures(self, n):
+        """{pictures: [name, width, height, is it a normal map], sprites: [left, top, right, bottom] in the first one, from 0 to 1}"""
+        path, boxes = self.items[n].paths[0], []
+        T = self.textures(n)
+        if not T and self.items[n].kind == 'picture':
+            from PIL import Image
+            with Image.open(path) as im:
+                return {'file': path, 'pictures': [['PNG', *im.size, False]], 'sprites': []}
+        s = self.sprites.get(os.path.dirname(path))
+        if s and self.items[n].kind == 'picture':
+            b = read(s, bytes)
+            count, w, h = struct.unpack_from('<I2f', b, 20)
+            i = T[0].images[0]
+            # the page belongs to the first texture of the folder, and has its proportions
+            first = min(p for x in self.items if x.kind == 'picture' for p in x.paths if os.path.dirname(p) == os.path.dirname(path))
+            if path == first and abs(i.width / i.height - w / h) < .01:
+                boxes = [struct.unpack_from('<4f', b, 32 + 28 * k) for k in range(count)]
+        return {'file': path, 'pictures': [[t.name, t.images[0].width, t.images[0].height, bool(t.is_normal)] for t in T], 'sprites': boxes}
+
+    def picture(self, n, k):
+        T = self.textures(n)
+        if not T and k == 0:
+            return read(self.items[n].paths[0], bytes)
+        return png(T[k].png())
+
+    @functools.lru_cache(2000)
+    def thumb(self, n):
+        from PIL import Image
+        T = self.textures(n)
+        if T:
+            t = T[0]
+            small = [i for i in t.images if i.face == t.images[0].face and max(i.width, i.height) >= 96]
+            im = rof_fsa.Texture(t.F, t.key, small[-1:]).png() if small else t.png()
+        else:
+            im = Image.open(self.items[n].paths[0])
+        im = im.convert('RGBA')
+        im.thumbnail((96, 96))
+        return png(im)
+
     # ---- sounds ----
     def sound(self, n, pair):
         s = read(self.items[n].paths[0], rof_audio.Sound)
@@ -339,6 +479,21 @@ class Studio:
             time.sleep(.1)
 
 
+def language_of(entry, copy):
+    """Language of a voice line. In cutscenes Japanese comes first, then English; the other lines have entries of their own.
+    Worked out by comparing the mouth shapes, which hardly overlap between the languages, not by listening."""
+    entry %= LARGE
+    if 27000 <= entry < 31000:
+        return 'Japanese' if entry < 29000 else 'English'
+    return 'English' if copy % 2 == 0 else 'Japanese'
+
+
+def png(im):
+    f = io.BytesIO()
+    im.save(f, 'PNG', compress_level=1)
+    return f.getvalue()
+
+
 def read(path, kind):
     with open(path, 'rb') as f:
         return kind(f.read())
@@ -371,18 +526,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api(self, part):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
+        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
         if what in ('scenes', 'scene', 'film'):
             return self.scene(what, *numbers)
-        if numbers and not (numbers[0] < len(L.items) and (L.items[numbers[0]].kind == 'model') == (what != 'sound')):
+        fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
+        if numbers and not (numbers[0] < len(L.items) and L.items[numbers[0]].kind in fits):
+            return self.answer(404, 'text/plain', b'not found')
+        if what == 'voice' and not (numbers[1] < len(L.items) and L.items[numbers[1]].kind == 'model'):
             return self.answer(404, 'text/plain', b'not found')
         if what == 'animation' and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
             return self.answer(404, 'text/plain', b'not found')
         if what == 'list':
             return self.answer(200, 'application/json', json.dumps(L.listing(), separators=(',', ':')).encode())
+        if what == 'voices':
+            L.scenes_read.wait()
+            return self.answer(200, 'application/json', json.dumps(L.voices()).encode())
+        if what in ('pictures', 'picture', 'thumb'):
+            with L.painters:
+                data = getattr(L, what)(*numbers)
+            if what == 'pictures':
+                return self.answer(200, 'application/json', json.dumps(data).encode())
+            return self.answer(200, 'image/png', data, {'Cache-Control': 'private, max-age=3600'})     # the page adds the time of its start to the address
         with L.lock:
             if what == 'model':
                 kind, data = 'model/gltf-binary', L.model(*numbers)[3]
@@ -390,6 +557,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers)[1].tris}).encode()
             elif what == 'animations':
                 kind, data = 'application/json', json.dumps(L.animations(*numbers)).encode()
+            elif what == 'voice':
+                kind, data = 'model/gltf-binary', L.voice(*numbers, self.server.studio.archive)
             elif what == 'animation':
                 data, other = L.animation(*numbers)
                 return self.answer(200, 'model/gltf-binary', data, {'X-Other-Bones': str(int(other))})
@@ -444,7 +613,7 @@ def main():
     L = Library(a.folders, rof_pack.read_names(a.names) if a.names else None)
     L.roots = [os.path.abspath(d) for d in a.folders]
     if not L.items and not L.scripts:
-        raise SystemExit('rof_view: there are no models, sounds or scripts in these folders')
+        raise SystemExit('rof_view: there are no models, sounds, pictures or scripts in these folders')
     try:
         s = http.server.ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
     except OSError as x:

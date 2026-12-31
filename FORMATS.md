@@ -330,6 +330,10 @@ without a pose 126 the mouth closes slowly: each unit by 1 / (19.5 + 72.5 * (1 -
 Voice lines of cutscenes are stored twice under the same id, in two packages of an entry: first Japanese, then English. The languages were told apart by
 comparing the length of the sound with the length of the subtitles in 1,250 lines, not by listening.
 
+Other lines: the lower half of the id is the model number of the speaker (504, 1008, 1507 and 20005 to 20025). This fits the pitch: in 40 lines of each of the 11 speakers,
+the order from low to high is similar to that in the cutscenes, where the scripts name the speaker (rank correlation 0.88); nobody has listened to them. Japanese is in the entries 27000 to 28999, English 2,000 higher. The two languages use different mouth poses: Japanese mostly
+81, 85, 4, 42 and 23, English 91, 117, 109, 95 and 115; the overlap is 0.02 to 0.08, within a language 0.8 to 0.9.
+
 Blinking: in cutscenes it is part of the animations, which move the eyelid bones (`Xface_eyemabuta_*`, `Xfacen_eyemabuta_*`). Only the player characters
 outside cutscenes (class `CPlayerCharacter`) blink by a timer: shape 0 (eyes closed) gets the target 1 for 10 time units, then 0 for 150 to 300 units, at random.
 
