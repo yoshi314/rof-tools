@@ -532,6 +532,7 @@ async function showPictures(n, ofModel = false) {
     const { file, pictures, sprites } = await (await get('pictures/' + n)).json();
     if (me !== busy) return;
     if (!ofModel) $('about').textContent = file;
+    const stem = file.split(/[\\/]/).slice(-2).join('_').replace(/\.bin$/, '');
     $('tiles').className = pictures.length === 1 ? 'single' : '';
     $('tiles').replaceChildren(...pictures.map(([name, w, h, relief], k) => {
       const f = document.createElement('figure'), box = document.createElement('div'), im = new Image(), text = document.createElement('figcaption'), save = document.createElement('a');
@@ -543,14 +544,19 @@ async function showPictures(n, ofModel = false) {
       im.alt = name;
       im.addEventListener('error', () => { text.textContent += ' · cannot be shown'; });
       im.src = save.href = `api/picture/${n}/${k}?${started}`;
-      save.download = `${file.split(/[\\/]/).slice(-2).join('_').replace(/\.bin$/, '')}_${name}.png`;
+      save.download = `${stem}_${name}.png`;
       save.textContent = 'save';
       text.append(`${name} · ${w} × ${h}${relief ? ' · relief (normal map)' : ''} · `, save);
       box.append(im);
-      if (!k) sprites.forEach(([l, t, r, b], i) => {
-        const mark = document.createElement('i');
+      // the largest first, so that a small one inside another can be clicked
+      if (!k) sprites.map((s, i) => [...s, i]).sort((a, b) => (b[2] - b[0]) * (b[3] - b[1]) - (a[2] - a[0]) * (a[3] - a[1])).forEach(([l, t, r, b, i]) => {
+        const mark = document.createElement('a');
+        mark.className = 'icon';
+        mark.href = `api/icon/${n}/${i}?${started}`;
+        mark.download = `${stem}_icon_${String(i).padStart(3, '0')}.png`;
+        mark.addEventListener('click', e => e.stopPropagation());
         Object.assign(mark.style, { left: l * 100 + '%', top: t * 100 + '%', width: (r - l) * 100 + '%', height: (b - t) * 100 + '%' });
-        mark.title = `${i}: ${Math.round((r - l) * w)} × ${Math.round((b - t) * h)}`;
+        mark.title = `${i}: ${Math.round((r - l) * w)} × ${Math.round((b - t) * h)}, click to save`;
         mark.hidden = !$('boxes').checked;
         box.append(mark);
       });
@@ -558,7 +564,10 @@ async function showPictures(n, ofModel = false) {
       f.append(box, text);
       return f;
     }));
-    $('boxes-label').hidden = !sprites.length;
+    $('boxes-label').hidden = $('icons').hidden = !sprites.length;
+    $('icons').href = `api/icons/${n}?${started}`;
+    $('icons').download = `${stem}_icons.zip`;
+    $('icons').textContent = `save all ${sprites.length} as ZIP`;
     $('back').hidden = !ofModel;
     $('gallery').hidden = false;
     $('gallery').scrollTo(0, 0);
@@ -570,7 +579,7 @@ async function showPictures(n, ofModel = false) {
 function closeGallery() { $('gallery').hidden = true; $('tiles').replaceChildren(); }
 $('back').addEventListener('click', () => { closeGallery(); say(''); });
 $('textures').addEventListener('click', () => showPictures(seen, true));
-$('boxes').addEventListener('change', () => { for (const i of $('tiles').querySelectorAll('i')) i.hidden = !$('boxes').checked; });
+$('boxes').addEventListener('change', () => { for (const i of $('tiles').querySelectorAll('.icon')) i.hidden = !$('boxes').checked; });
 
 // ---- sounds ----
 let heard = 0;

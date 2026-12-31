@@ -48,6 +48,7 @@ figure.big > div { max-width: none; cursor: zoom-out; }
 figure.big img { max-width: none; max-height: none; }
 figcaption { color: var(--dim); margin-top: 4px; overflow-wrap: anywhere; }
 figcaption a { color: #79b4f0; }
-#tiles i { position: absolute; border: 1px solid #ff3bd0; font: 10px/1 system-ui; color: #ff3bd0; text-shadow: 0 0 2px #000, 0 0 2px #000; }
+#tiles .icon:hover, #tiles .icon:focus-visible { background: #ff3bd044; outline: 1px solid #fff; }
+#tiles .icon { cursor: copy; position: absolute; border: 1px solid #ff3bd0; font: 10px/1 system-ui; color: #ff3bd0; text-shadow: 0 0 2px #000, 0 0 2px #000; }
 li button:has(img) { display: grid; grid-template-columns: 52px 1fr; gap: 0 10px; align-items: center; }
 li img { grid-row: span 2; width: 52px; height: 40px; object-fit: contain; background: #555; }

@@ -10,7 +10,7 @@ Files are converted when you click them. Only cutscenes are written to disk, bec
 which is looked for next to the scripts if --archive does not tell where it is. The names come from files.csv; --names reads them from the
 models.csv of rof_tables.py instead. Needs numpy, and Pillow for textures.
 """
-import argparse, collections, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave
+import argparse, collections, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -369,6 +369,28 @@ class Library:
             return read(self.items[n].paths[0], bytes)
         return png(T[k].png())
 
+    def cut(self, n):
+        """The single pictures of a page, cut out one by one"""
+        boxes = self.pictures(n)['sprites']
+        im = self.textures(n)[0].png() if boxes else None
+        for left, top, right, bottom in boxes:
+            x, y = min(max(round(left * im.width), 0), im.width - 1), min(max(round(top * im.height), 0), im.height - 1)
+            yield im, (x, y, min(max(round(right * im.width), x + 1), im.width), min(max(round(bottom * im.height), y + 1), im.height))
+
+    def icon(self, n, k):
+        for i, (im, box) in enumerate(self.cut(n)):
+            if i == k:
+                return png(im.crop(box))
+        return None
+
+    def icons(self, n):
+        """All single pictures of a page in a .zip"""
+        f, count = io.BytesIO(), 0
+        with zipfile.ZipFile(f, 'w') as z:                             # a PNG does not get smaller
+            for count, (im, box) in enumerate(self.cut(n), 1):
+                z.writestr(f'icon_{count - 1:03d}.png', png(im.crop(box)))
+        return f.getvalue() if count else None
+
     @functools.lru_cache(2000)
     def thumb(self, n):
         from PIL import Image
@@ -526,13 +548,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api(self, part):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
+        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
         if what in ('scenes', 'scene', 'film'):
             return self.scene(what, *numbers)
-        fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
+        fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'icon': ('picture',), 'icons': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
         if numbers and not (numbers[0] < len(L.items) and L.items[numbers[0]].kind in fits):
             return self.answer(404, 'text/plain', b'not found')
         if what == 'voice' and not (numbers[1] < len(L.items) and L.items[numbers[1]].kind == 'model'):
@@ -544,12 +566,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if what == 'voices':
             L.scenes_read.wait()
             return self.answer(200, 'application/json', json.dumps(L.voices()).encode())
-        if what in ('pictures', 'picture', 'thumb'):
+        if what in ('pictures', 'picture', 'thumb', 'icon', 'icons'):
             with L.painters:
                 data = getattr(L, what)(*numbers)
             if what == 'pictures':
                 return self.answer(200, 'application/json', json.dumps(data).encode())
-            return self.answer(200, 'image/png', data, {'Cache-Control': 'private, max-age=3600'})     # the page adds the time of its start to the address
+            if data is None:
+                return self.answer(404, 'text/plain', b'not found')
+            return self.answer(200, 'application/zip' if what == 'icons' else 'image/png', data, {'Cache-Control': 'private, max-age=3600'})     # the page adds the time of its start to the address
         with L.lock:
             if what == 'model':
                 kind, data = 'model/gltf-binary', L.model(*numbers)[3]

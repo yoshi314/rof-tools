@@ -124,18 +124,36 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
   the models: choose a model and click "Textures". Click a picture to see it in full size, and "save" to get it as PNG. Relief maps (normal maps) come last.
   Five pages hold many small pictures; "outline the single pictures" shows where each one lies.
+  Click an outlined picture to save it as PNG, or "save all ... as ZIP" for the whole page. They are cut in the full size of the page and keep their transparency.
 - "Voices" shows who speaks, the language and the scene, and you can search for all of them. The speaker's face moves with the line, with the expression from the game's
   table. "face" lets another person say the line, or only plays the sound. The speaker is known for about 95% of the files; the others are sound only.
   The face needs the model of the speaker in the folders. Without it you hear the sound, and `--names` still gives the name.
 - Cutscenes play with the camera, sound and subtitles of the game. "game camera" off lets you look around while the scene runs. Speech is English or Japanese,
   subtitles are in nine languages. The search also finds the people in a scene.
 - The first time, a cutscene has to be converted, which takes from 15 seconds to some minutes. The result is kept in `viewer/scenes` (50 to 150 MB for most scenes), or in the
-  folder that you give with `--scenes`. If you already have all scenes from `rof_scene.py --all out/scenes`, start the viewer with `--scenes out/scenes`. You can
+  folder that you give with `--scenes`. You can
   delete the folder at any time; do so if a newer version of the scripts makes better scenes.
+- To avoid the waiting, convert all cutscenes beforehand, see below.
 - Cutscenes are read from `0000.bin` in this folder; `--archive` gives another place.
 - The viewer converts other files when you click them and writes nothing else to disk. Only your own computer can reach it. It works without the internet: `viewer/three` holds
   the needed files of [three.js](https://threejs.org) 0.188.0 (MIT licence, see `viewer/three/LICENSE`).
 - The light is simple, and water and glow are only similar to the game, as in the `.glb` files.
+
+### Convert all cutscenes beforehand
+
+This is optional. The first command writes all 157 scenes with English speech, the second one starts the viewer with them, and they open without conversion:
+
+```sh
+python3 rof_scene.py --all out/scenes --models 0000.bin --subtitles ja en fr de es it ko zh-Hans zh-Hant
+python3 viewer/rof_view.py out/all --scenes out/scenes
+```
+
+- It needs about 11 GB and took 11 minutes on a computer with 16 threads. You can stop it with Ctrl+C and go on later with the same command. `--jobs 2` needs less memory.
+- Without `--subtitles` you get English subtitles only.
+- For Japanese speech, write a second set into the folder `ja` inside the first one, which needs the same space again:
+  `python3 rof_scene.py --all out/scenes/ja --speech ja --models 0000.bin --subtitles ja en fr de es it ko zh-Hans zh-Hant`
+- Scenes that are missing are still converted when you click them, and are added to the same folder.
+- The viewer still needs the scripts in `out/all` (kind `script`), because they give it the list of scenes.
 
 ## Extracting assets, in order
 
