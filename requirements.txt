@@ -1,0 +1,4 @@
+# Python packages for the scripts: python3 -m pip install -r requirements.txt
+# Tested with Python 3.14, numpy 2.3.5 and Pillow 12.1.1. Older versions may work, but were not tried.
+numpy
+pillow          # only for PNG textures and textures in .glb files

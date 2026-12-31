@@ -1,0 +1,380 @@
+# File formats
+
+What the scripts rely on, found by static analysis of the program and checked against the archive.
+Numbers are little-endian. Offsets are in bytes. The scripts are the exact reference; this is an overview.
+
+## Archive (`rof_list.py`)
+
+`0000.bin` starts with an encrypted index. An index record gives size, position (in 2,048-byte sectors) and the
+number of the file that holds the entry. 5,429 entries: 4,439 in `0000.bin`, 990 in `0001.bin`.
+
+Entry N + 100000 (in `0001.bin`) is the high-resolution version of entry N. All 990 have such a counterpart.
+
+An entry can have several parts, one after the other: packages or SLZ files that each start at a multiple of 2048 bytes
+(174 entries, up to 597 parts). No table of the parts was found; how the game finds them was not traced.
+The space between two parts is usually zero but
+can hold leftover bytes, so `rof_pack.py` looks for the next `P@CK` version 3 or `SLZ` header at each multiple of 2048.
+
+## Package, `P@CK` (`rof_pack.py`)
+
+`P@CK`, u16 version (3), u16 count, then `count + 1` records of four u32: offset, type, id, flags.
+A record ends where the next one starts. Packages can contain packages.
+
+## Compression, `SLZ` (`rof_slz.py`, `rof_slz.c`)
+
+Byte 3 is the mode: 0 stored, 1 to 3 compressed with increasing complexity. The unpacked size is a u64 at 0x10.
+
+## Models, `FSA`, and textures, `FIA` (`rof_fsa.py`)
+
+A tree of chunks: 4-letter tag (stored reversed), size, offset of the next chunk. Main chunks:
+
+| Chunk | Content |
+|---|---|
+| `tree`, `objn` | Nodes and their names |
+| `ao__`, `mbdy` | Objects and meshes |
+| `bnpl`, `bnpi` | Bone lists for skinning |
+| `modf` | Blend shapes, or the procedural `meshWave` |
+| `ml__` | Materials |
+| `AIF ` | Textures |
+| `AMF ` | The data buffers, addressed by a 16-byte identifier |
+
+A material (`mats`) has its surface settings at these places: byte 0x14 mixing (0 solid, 1 added to the picture, 2 transparent), byte 0x15 sides (0 front,
+1 both, 2 back only, used for a second layer of hair), bit 0 of byte 0x3C cuts holes where the texture's alpha is low, 0x50 colour (4 floats). The meaning
+comes from comparing about 1,600 map materials with their textures and names, not from the program. The limit for the holes is not known; the export uses 0.5.
+
+Axes are left-handed; X is mirrored on export. A blend shape stores 20 bytes per vertex: position change
+(4 half floats, the 4th only repeats a base value), normal change, unused, tangent change (each 10:10:10 bits, /511).
+
+## Animations, `FAA` (`rof_faa.py`)
+
+Nodes with tracks. A track has a curve (constant, step, linear, Hermite), a number format, a packing (float, 24 or
+16 bit, packed quaternion) and rules for the time before and after its keys (hold, continue, loop, loop with offset,
+ping-pong). "Loop with offset" behaves as a plain loop because the game's function for the offset is empty.
+
+## Collision shapes, `FCA` (`rof_fca.py`)
+
+After the ` FRa` block comes the header: u16 version (8), u16 groups, u16 leaves, u16 shapes, u32 offsets of the groups,
+the leaves, the shape table (u32 offsets) and the three name tables, two floats (unknown). Offsets count from the start of the file.
+
+| Record | Content |
+|---|---|
+| Group, 32 bytes | centre, radius, u16 0, u16 name, u16 category, five u16 children: a group, a leaf (bit 15 set), or FFFF |
+| Leaf, 32 bytes | centre, radius, u16 1, u16 name, u16 category, u16 first shape, u16 shape count, zeros |
+| Shape | u16 kind, u16 number, u16 unknown, u16 link (nearly always FFFF), u16 category, 6 bytes unknown, centre, radius, size |
+
+Kind 0 is a sphere (no size). Kind 1 is a box: half sizes x, y, z. Kind 2 is a capsule along the x axis: length, radius.
+Groups and leaves have the names of model nodes; coordinates are in the axes of that node. The groups form a tree, so the
+game can skip whole branches.
+
+Category is a set of 16 bits. A query has a mask and ignores everything without a common bit. The program does not name the
+bits. Judged from the names in the files: 0x0800 changes a rail camera, 0x1000 is a map change, 0x8001 is mostly a map exit,
+and 0x0003 is mostly a body part.
+
+**Constraints** (track kind 7, alone in a node of kind 3): 46 in 23 animations of `0000.bin`, for sleeve, chest and shoulder bones. They make the bone's x axis
+point at the node `cons_` + bone name, which hangs on the arm. All have the same values: three vectors at 0x0C, bytes 3, 6, 1 at 0x3C, weight 1 at 0x44, offset
+of the target's name at 0x48 (counted from there). They can be ignored. The same bones have normal rotation tracks, and in 44 of the 46 these
+already point at the target within 0.22 degrees. In the other two (animation `05a101f5`, which no script names) the stored rotation is fixed and up to 18 degrees off.
+The game's loader gives these tracks no property to move, and no code was found that uses them, so the game most likely shows the stored rotation too.
+
+## Physics (`rof_physics.py`)
+
+u32 1, `DRHC`, u32 bodies, u32 joints, then the offsets of the bodies and joints. These two offsets are big-endian.
+
+Body, 76 bytes: material (float), centre x y z, angles x y z (radians, turned about x, then y, then z), three sizes,
+u32 kind, name of the bone (32 bytes). Centre and angles are in the axes of the bone. Kind 0 is a box (full sizes), 1 a
+sphere (the second number is the radius), 2 a capsule along the y axis (length, radius). Material 1.0 is the default,
+-1 to -7 pick a row of a table in the program.
+
+Joint, 128 bytes:
+
+| Offset | Content |
+|---|---|
+| 0x00 | position, in the axes of the model |
+| 0x0C | cone: direction x y z. Hinge: number of the axis (0 x, 1 y, 2 z) |
+| 0x18 | cone: swing, then twist at 0x1C. Hinge: lowest angle; the highest is at 0x24. In degrees |
+| 0x30 | nine settings, the same in every file |
+| 0x54 | numbers of the two bodies, then the kind: 0 pin, 1 cone, 2 hinge |
+| 0x60 | name (32 bytes), normally the bone of the second body |
+
+## Cloth and hair (`rof_cloth.py`, `rof_cloth.c`)
+
+Model nodes whose type (flags & 0xFF00) is 0xC00 are managers: 356 in 124 models. Offsets count from the node's data. One step is 1/60 s.
+
+| Offset | Meaning |
+|---|---|
+| 0x130, 0x134, 0x144 | gravity (980 cm/s2), pull to the animated rotation, scale of the air drag |
+| 0x13A, 0x14C | number (u16) and offset of the particles, 48 bytes each |
+| 0x148, 0x150 | number (u16) and offset of the links, 80 bytes each |
+| 0x14A, 0x14B, 0x154 | numbers (bytes) of solid shapes and of limits, offset of their node numbers (u32), solid shapes first |
+| 0x15C | offset of the byte lists that tell which limits hold each particle |
+
+Particle: u32 node; floats mass, radius, pull, air drag, second drag; stiffness at 0x20; u16 number of links that start here at 0x24; u16 flags at 0x26
+(1 fixed, 2 gravity, 4 air drag, 8 stiffness, 0x20 start from the animated rotation, 0x80 wind, 0x100 root of a chain); number of limits at 0x28.
+Link: u32 particles a and b; floats softness, radius, friction, bounce, start and end of the part that collides; bytes at 0x20: soft, collides,
+uses the offset at 0x30, scaled (34 links; the scale at 0x40 is not used here). Its length is the distance of the two bones in the rest pose.
+Shapes are nodes of type 0x1000 box, 0x1100 ball, 0x1200 capsule (along its x axis), 0x1300 plane (y is up). Solid shapes push links out;
+limits hold particles inside a box, ball or capsule, or above a plane.
+
+Each step: move by speed and gravity, restore the links, collide, turn the bones towards their particles (lengths stay exact if a link joins the bone to its parent; else the bone takes the place of its particle), then pull them
+to the animated rotation. In three models (`00014e25`, `000113f1`, `0001140b`) a few bones have no link at all; the calculation would let them fall for ever, so `rof_cloth.py` holds them.
+In `000103f2` only the link from `Xskirt_FR_05` to `Xskirt_FR_06` is missing: that bone changes its length, in the game's code too.
+
+**Cuts.** The game starts the physics again with 32 steps when the signal track `TrAsignal_DYNCO` of an animation rises. For one frame it puts the
+particles on their bones, without speed, when `TrAsignal_DYNIV` rises, when an animation or path command begins, in the first and last frames of
+`object_posture` (arguments 9 and 10, always 4), and when the animation moves the model more than 10 cm in a frame. `rof_scene.py` measures that on
+the bone `Hips`, or else the first joint; `Hips` is the game's root bone, the joint is an assumption. `object_dynamics` (0x81): arguments 0 to 2 start the
+physics again (the third is the number of steps), 3 puts the particles on their bones while it runs, 4 makes cloth and hair stand still.
+
+**Wind.** Winds are nodes too, mostly in maps. Floats at 0x120 of the node; animations change them with the tracks in the last column:
+
+| Type | Kind | Values | Tracks |
+|---|---|---|---|
+| 0x4300 | everywhere | strength, random part | 17, 18 |
+| 0x4400 | ball | strength, random part, size | 19, 20, 21 |
+| 0x4500 | circle | strength, random part, radius, fading | 22, 23, 24, 25 |
+
+For every particle with flag 0x80 that is not fixed, and every wind: `x = strength + random part * r`, with a new r from 0 to 1 each time. The wind blows
+along the node's y axis; a ball blows away from its centre, or around it if the size is negative. With d the distance to the node, a ball
+multiplies x by size^2 / (size^2 + d^2) and a circle by fading^2 / (fading^2 + d^2); outside its radius a circle does nothing. The particle then
+moves by x * scale / mass / 60 cm per step, after speed and gravity and before the links. The scale is at 0x17C of the manager. All winds work on
+all models: the code can leave out groups, but no place was found that uses this.
+
+Script commands: `create_wind` (0xA0) takes a wind from the map by its name; `create_wind_0x1be` makes one: object, kind (0 to 2 as in the table),
+position, rotation in degrees, strength, radius, random part, fading. `wind_accel` (0x186) and `wind_range` (0x187) change the strength and the random
+part: start value (below 0: the present one), end value, time curve, length, 0, start frame. That the script wins over the map's animation only
+while such a command runs is an assumption.
+
+## Scripts, `SNC-` (`rof_script.py`)
+
+Header: `SNC-3.00`, then u32 values: place in the code where the script starts, 0, offset and size of the code, of the lists and
+of the texts. All count 4-byte words.
+
+Code: u16 command, u16 number of words that follow, then arguments of two words each. The first word of an argument has its kind
+in the top byte (a letter), 1 in the second byte (bits 8-15) if the value is a decimal number, and a field number in the
+lowest byte. The second word is the value. A list is a u32 number of words, then arguments in the same form.
+
+| Command | Meaning |
+|---|---|
+| 0 | stop |
+| 1 | call (place in the code) |
+| 2, 3 | jump; jump if `a` is not 0 (distance from the jump itself) |
+| 4 | wait until the objects in the list are ready |
+| 5 | return |
+| 7, 8 | put a value on the stack; remove some |
+| 9 | calculate with the two top values: 1-19 are `+ - * / % > < >= <= == != & \| ^ && \|\| ! ~ =` |
+| 0x0A | wait a number of frames |
+| 0x0B, 0x0C | choose a group of objects; wait for that group |
+| 0x0D | choose the object that the next commands act on |
+
+A normal map change is: `prepare`, `set_locks`, `event_begin`, `save_music`, fade to black, wait 20 frames, `go_to_map`.
+
+The program has one function per command, in a table. Command N is at position N - 1.
+
+| Argument | Meaning |
+|---|---|
+| `n`, `e` | number; `e` is used where a file, object or item id is expected |
+| `a` | result of the last calculation, used by command 3 |
+| `r`, `c`, `u` | 16, 128 and 256 variables of the script; `c` often holds an object |
+| `v`, `s` | variables and flags kept outside the script, so they are probably saved with the game |
+| `g`, `x` | other flags; like `u` and `t`, the program knows them but no script uses them |
+| `i` | value from the game; the field chooses which table |
+| `d` | random number |
+| `h` | object by number; `p`, `o`, `b`, `t` are special objects. Field 2, 3, 4 is x, y, z, and 50 the angle |
+| `k` | number that comes with commands 0x11, 0x12, 0x13 and 0x18; meaning unknown |
+| `&`, `@`, `$` | place in the code, list, text (all from the start of their section) |
+
+Some game commands in detail:
+
+| Command | Meaning |
+|---|---|
+| 0x13 `prepare` | get something ready. The third argument is the next map (always the one `go_to_map` names next); if it is 0, the first is a scene |
+| 0x14 `event_begin` | an event starts. 1: the player can skip it, and the script then goes on at the next command 0x0F, `skip_to_here` |
+| 0x15 `event_end` | the event is over |
+| 0x9D `go_to_map` | change to a map: its number, x, y, z, angle in degrees, and 1 to move the game clock on by 216,000 units, half an hour (a day has 10,368,000) |
+| 0x12C `media_play_bgm` | number, frames of fading in, volume in dB, 1 to loop, start frame, length, and one more. Number 0 or less stops the music and fades it out over the second argument (negative: 100 frames); 2147483647 plays the own track of the current map. If the track is playing already, nothing happens |
+| 0x131 `save_music` | remember the current track and volume, at most four deep |
+| 0x132 `restore_music` | go back to the remembered track; the argument is the fade |
+| 0x161 `set_locks` | five switches: 0 off, 1 on, 2 change over, 3 leave alone. The third stops touch areas from starting events; the others are unknown |
+
+The number of a map is the id of its script, the last part of the file name `0000_80000000_ID.bin` (hexadecimal there). Numbers without a
+script exist too: 10000, and some above 20000.
+Music numbers are listed under "Sound in scripts".
+
+### Subtitles
+
+The text of script N is in the same entry, type `10000000`: id N for the first six languages, N + 0x100000 Korean, N + 0x200000 Simplified and
+N + 0x300000 Traditional Chinese. The list has eight message numbers. The first six are ja en fr de es it; in the other files Korean uses the
+first, Simplified Chinese the second and Traditional Chinese the third. A subtitle shows from start + delay to start + length.
+
+With English voices the program changes the times: length = argument 22 if it is above 0; delay of the voice = argument 24 if it is -1 or more;
+delay of the subtitle = argument 23 if it is -1 or more, else 0 if argument 11 is above 0. A delay below 0 means none. The language of the text
+does not change the times.
+
+### Sound in scripts (`rof_mix.py`)
+
+Volumes are dB: factor = 10^(dB / 20), and -96 or less is silence. Times are frames, counted from the start of the scene.
+
+| Command | Arguments |
+|---|---|
+| 0x12D `media_foot_se` | foot: 0 = step 1, 4 = step 2, -1 = only set the volume; length, mode, start, volume of this character's steps from now on |
+| 0x130 `media_volume_bgm` | from dB (below -96: from the present volume), to dB, length, start, mode (1: go straight to the end value), curve |
+| 0x133 `media_direct_se` | sound id, x, y, z, dB, 1 = in 3D, start, length (not used to cut the sound), bone. On a character the position is relative to the bone |
+| 0x140 `create_sound` | object, sound id, x, y, z, dB, pitch, pan, ?, number, 1 = in 3D, 1 = start at once, and more |
+| 0x143 `media_replay_se` | 1 = start again if it is playing, length, start, mode |
+| 0x144 `media_stop_se` | frames of fading out, length, start |
+| 0x147 `media_volume_se` | like 0x130, for the selected sound object |
+
+**Which file.** A sound id from 0x10000 on is a file of type `00600000` with that id; a few are voice lines (Japanese first, then English). Two
+tables in the program turn the other numbers into entries. Numbers in a run of music go in steps of ten.
+
+- Background sounds (table at 0x1416e1fb0): 30000–30003→6110–6113, 30004–30006→1000–1002, 30007–30012→1005–1010, 30013–30019→1012–1018, 30020–30022→1024–1026, 30024–30028→1027–1031, 30030→1032, 30031–30034→1035–1038, 30036–30041→1039–1044, 30042–30048→5100–5106, 30050–30053→5107–5110, 30055–30057→5111–5113, 30059–30062→5114–5117, 30064→5119, 30067–30068→5120–5121, 30070–30071→5122–5123, 30073–30074→5124–5125, 30075–30076→1022–1023, 30078–30080→1019–1021, 30084→5118, 30085–30086→1003–1004, 30090→5126, 30091–30092→1033–1034, 30093→1011, 30094→5127.
+- Music (table at 0x1416e2150): 1010–1040→6100–6103, 1050–1090→2000–2004, 1100–1120→6104–6106, 1130–1160→2005–2008, 2010–2170→2011–2027, 2180→22, 2190–2200→2028–2029, 2300→2030, 10010–10180→5018–5035, 10190–10220→5000–5003, 10240–10250→5004–5005, 10251→5006, 10300–10301→5007–5008, 10350→5017, 20230→5009, 20260–20280→5010–5012, 20310–20340→5013–5016, 20350–20360→5037–5038, 90010→21, 90020→2010, 90030→5039, 90040→2009, 90050→5040, 90060→5036. Tracks 10010 to 20340 loop only if the command says so, the others always.
+
+**The sounds of a map** are in entry 20. Background: `0003_00020000_00000003/0038_00020000_00000026.bin`, u32 count, then rows of 12 bytes:
+u32 map, 3 × u16, u16 background number at +10. Music: `0000_00020000_00000000/0004_00020000_00000004.bin`, u32 count, then rows of 76 bytes:
+u32 map, ..., u32 number at +68 (5:30 to 16:30 on the game's clock) and at +72 (the rest of the day). 0 = none.
+
+**Distance.** With d = distance to the listener: volume × (1 - d / 3500)², silent from 3500 on. Up to 10 units the sound comes from all five
+speakers alike, from 400 on from its direction, in between it is a mix. The direction is divided linearly between the two nearest of the speakers
+at 0, 30, 110, 250 and 330 degrees.
+
+**Footsteps.** Argument 16 of `create_object` is the character number. The table `0003_00020000_00000003/0013_00020000_0000000d.bin` in entry 20
+(u32 count, rows of 36 bytes: u32 character, u8, u8 shoes, 14 × s16) gives the type of shoes; 7 and 10 use the sounds of 4. The sounds are in
+packages `01000000_SHOES`, for the heroes in entry 20 (`0019_00600000_00000013`). Each record there has type = step, id = shoes, and flags = floor.
+The program takes floor 4 if it does not know the floor. The floor comes from the map; how is not known.
+
+### Cutscenes: camera, objects, light, screen
+
+A scene is the part between `scene_begin(id, length, list)` and `scene_end`. Its actions act on the object that `select` chose:
+
+| Selected | What it is |
+|---|---|
+| `c50` | the screen, windows and music |
+| `c51` | the map |
+| `c53`, `c54`, `c55` | cameras |
+| `c58` | one built-in sound object: the background sound of the map |
+| `h` and a number | a character, object or light |
+
+The program has a class for almost every action, and the listing shows the developers' own class names (`CameraZoom` is
+`camera_zoom`). `{480 to 600}` at the end of a line gives the frames in which the action runs, counted from the start of the scene.
+Most actions that change a value have the same arguments: value at the start, value at the end, two lists, length, 0, start frame. The two lists
+are a curve: time and progress, both from 0 to 1. `[0, 1], [0, 1]` is a straight line, and so are two empty lists. The game puts a natural cubic spline through the points.
+
+Scenes run at 60 frames per second. This comes from the speech: the median is 58.7 frames per second of sound in 1,058 lines.
+
+| Action | Arguments |
+|---|---|
+| `camera_course_move` | 2: 1 smooth, 0 straight lines (the slopes are then not used); 4: key frames; 5-7: camera x, y, z at each key; 8-10: the point it looks at; 11-13 and 14-16: slopes into and out of each camera key; 17-19 and 20-22: the same for the point; 23-24: curve; 26: start frame |
+| `object_course_move` | 2: as above; 4: key frames; 5-7: x, y, z; 8-10 and 11-13: slopes into and out of each key; 14-15: curve; 17: start frame; 19: 1 turns the object where it goes |
+| `camera_mb_move` | six groups of five lists, for camera x, y, z and point x, y, z: values, slopes in, slopes out, key frames, kind (0 hold, 1 straight, 2 smooth); 30: start frame; 31: mode; 32: length |
+| `camera_mb_view`, `camera_mb_roll` | one such group; 5: start frame; 6: mode; 7: length. The view is mixed as a focal length, not as an angle |
+| `camera_switch` | shows the selected camera. 0: its mode; the `camera_mb_` actions only work in their own mode |
+| `camera_lens` | number of a lens in the program's table, which limits the focal length; length; start frame |
+| `camera_zoom` | multiplies the focal length |
+| `camera_roll` | degrees; the direction is not known |
+| `object_position` | x, y, z. A height of 100000 probably means: put it on the ground |
+| `object_posture` | 0-3 and 4-7: rotation at the start and end as a quaternion x, y, z, w; a start of four zeros means the present rotation; 8: length; 11-12: curve; 14: start frame |
+| `object_animation` | 1, 2: first and last frame (below 0: the animation's end), repeated until the length is over; 3: frames of blending from the animation before (0: at once; no scene uses it, only 21 commands outside scenes); 4: speed; 6: length; 10: start frame; 11: package or file; 12: animation file; 13, 14: if one is not 0, the sideways movement (x, z) of the bone `Hips` is taken out of the pose, its height stays; 13 alone moves the object by it instead; 15: like 3, when the animation ends. The last pose stays |
+| `object_link` | 0, 1: object and the name of its bone that this object is attached to, until its next link; 2, 3, 4: follow position, rotation, scale; 5: length; 6: start frame; 7, 9-11: use an offset, x, y, z; 8, 12-15: use a rotation, quaternion x, y, z, w |
+| `wnd_script` | a spoken line with subtitle. 0: list of eight message numbers, see "Subtitles"; 1: object that speaks; 3: voice; 8: length; 10: start frame; 11, 12: delay of subtitle and voice, below 0: none; 18, 19: how long the speaker was silent before, for the Japanese and English voice; 20, 21: the same after the line; 22, 23, 24: length and delays of subtitle and voice for the English voice, see "Subtitles" |
+| `object_show`, `object_parts_show` | 1 show, 0 hide, until the next one; 2: start frame; 3: length. For `parts` first the name of the mesh. On a camera, show also selects it |
+| `map_animation` | plays the map's own animation. 0, 1: first and last frame (below 0: the end); 2: speed; 3: 1 once, 0 again and again; 4: length; 6: start frame |
+| `map_ex_animation` | the same with another animation of the map; 8: its file id |
+| `map_status` | 0: a number from 1 to 14, meaning unknown; 1: length; 2: start frame |
+| `camera_view` | angle of view in degrees, probably horizontal. Focal length = 18 mm / tan(angle / 2). Below 0: the present angle |
+| `camera_depth`, `camera_f_stop` | probably the focus distance and the aperture for blur |
+
+A smooth path is a Hermite curve in each segment: with u from 0 to 1 between two keys, the slopes are per segment, not per frame.
+The curve of the action gives the time on the path. `create_object` has the start position in arguments 3 to 5.
+
+Arguments count from 0. The unit of the other values is mostly unknown.
+
+Names without a class come from what the code of the command does, or from file ids that match the archive (model, animation, sound,
+voice). `no_effect_` commands are empty in this version of the program. A model id is the id of the
+file minus 0x10000. Usually the package around it has the same number as the script. Models 504, 1008 and 1507 are the three main characters; they are in entries 52, 55
+and 58 without such a package, and their textures are in entry 61.
+
+### Maps
+
+The map of a script is in the same entry, in the package with type `40000000` and the script's id. All 70 scripts with cutscenes have one. It holds
+one model, id = 0x10000 + map, and up to four kinds of animations. Below, XXXX is the number of the map:
+
+| Animation | Use |
+|---|---|
+| `0001XXXX` | runs by itself, again and again: clouds, lamps, wind, rail cameras |
+| `0002XXXX` | the time of day, set when the map loads: 2400 frames are 24 hours |
+| `0003XXXX`, `0004XXXX` | run by themselves too; the game takes one or the other, depending on its state |
+| other | started by `map_ex_animation` |
+
+`create_map_part` and `create_light` name a node of the map model. `object_course_move` and `object_posture` on such a part set the node's position and
+rotation relative to its parent; what they do not set keeps the map's own value. The program shows and hides the nodes `MAPEXIT01` to `MAPEXIT06`.
+
+## Voices (`rof_voice.py`, `rof_audio.py`)
+
+u32 0x86, u32 size, 8 bytes, u32 count, then `count` entries of three u16: start, end, mouth code. The time unit is
+1/60 s. The sound (`CAA`) follows, aligned to 16 bytes.
+
+Mouth code: bits 0-11 pose (table of 127 in the program; the last is a closed mouth), bits 12-14 weaken by n/8, bit 15 use the "big" shapes.
+The game picks shapes by a number stored in the model:
+
+| Number | Shape |
+|---|---|
+| 0 | Eyes closed |
+| 4 to 9 | a, i, u, e, o, n |
+| 14 to 18 | big A, I, U, E, O |
+| 24, 25, 26 | Anger, pain, joy |
+
+The game looks up the pose 3 units ahead. In a pause between words or lines of up to 70 units it uses pose 81 (n). In a pause of up to 260 units
+without a pose 126 the mouth closes slowly: each unit by 1 / (19.5 + 72.5 * (1 - distance)) of the distance.
+
+Voice lines of cutscenes are stored twice under the same id, in two packages of an entry: first Japanese, then English. The languages were told apart by
+comparing the length of the sound with the length of the subtitles in 1,250 lines, not by listening.
+
+Blinking: in cutscenes it is part of the animations, which move the eyelid bones (`Xface_eyemabuta_*`, `Xfacen_eyemabuta_*`). Only the player characters
+outside cutscenes (class `CPlayerCharacter`) blink by a timer: shape 0 (eyes closed) gets the target 1 for 10 time units, then 0 for 150 to 300 units, at random.
+
+Expression table (in entry 20): u32 count, then rows of 68 bytes. Row: +0 voice number, +0xC eye closure (always 0),
++0x10 strength, +0x14 expression (0 none, 1 anger, 2 pain, 3 joy). Other fields are unknown.
+
+## Sound, `CAA`, codec "ASKA-ADPCM" (`rof_audio.py`)
+
+48,000 Hz, 16 bit. Blocks of 32 bytes per channel hold 56 samples per channel. A block starts with s16 value and
+s16 step for each channel. Then 4 bits per sample, channel after channel, low half of each byte first:
+
+    change = (2 * (n & 7) + 1) * step >> 3        subtract it if n & 8, else add it; limit to 16 bits
+    step   = step * [57,57,57,57,77,102,128,153][n & 7] >> 6        limit to 127..24576
+
+**Repeating part.** In the `EVAW` record: u32 a at +0x40 and z at +0x44 (bytes, whole blocks), u32 p at +0x58 and q at +0x5C (samples). z = 0: the sound
+plays once. Else it repeats from sample a / block × 56 + p up to, not including, z / block × 56 - q - 1, where block = 32 × channels.
+
+## Text, `dcm` (`rof_text.py`)
+
+Header of u32: +0x04 size before the font, +0x10 message table, +0x14 messages, +0x18 glyph table, +0x20 font (an `FIA`),
++0x24 number of glyphs, +0x40 number of the first own glyph (401), +0x44 number of messages.
+Message table: u32 number, u32 offset. Glyph table: 28 bytes each: 2 x s32 size, u32 page, 4 x f32 position. The whole
+part of a position is the cell number, the rest is the place in the texture. The font has two textures: outline and plain.
+
+A message is a list of numbers and ends with 0. A number below 128 is one byte; a larger one is two bytes, low 7 bits
+first. Numbers 1-400 are in a font shared by all files (entry 20), larger ones in the file's own font. No character
+codes are stored. If the second byte is 0x80, the first byte is a control code:
+
+| Code | Bytes after it | Meaning |
+|---|---|---|
+| 80 | 0 | New line |
+| 82, 81 | 0 | Together: probably wait for a button, then a new text box |
+| 85, 87, 89, 8b, 8f, a2, a5, a6 | 0 | 85, 89, 8b, 8f, a2, a6 end what 84, 88, 8a, 8e, a1, a5 start |
+| 84, 88, 99, a1 | 1 | 88 is probably a colour, 99 probably an icon |
+| 94, 95 | 2 | Unknown |
+| 83, 86, 8e, 97 | 4 | 83 and 8e hold a float |
+| 8a | 8 | Two floats, probably the letter size |
+
+The lengths were worked out from the data: with them all 110,410 different messages end where they should.
+
+Language: files of type 0x10000000 have ids 0x00..., 0x10..., 0x20..., 0x30... for a group of six languages
+(Japanese, English, French, German, Spanish, Italian), Korean, Simplified and Traditional Chinese. Eight message numbers belong to one line;
+number % 8 gives the language, starting with Japanese at 1, or at 0 for numbers below 65,536 in files whose id has
+bit 0x10000. Other files hold one language each.
+
+## Not decoded
+
+`meshWave`.

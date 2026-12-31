@@ -1,0 +1,346 @@
+# Resonance of Fate (PC) asset tools
+
+Python scripts that read the game's archive `0000.bin` and turn its contents into ordinary files:
+models, textures, animations, facial expressions, speech, music and text.
+
+The scripts only read the archive. They never change it, never run the game, and never overwrite an existing file.
+
+## What you need
+
+- Python 3 with `numpy`, and `Pillow` for PNG textures: `python3 -m pip install -r requirements.txt`. If pip says that the environment is
+  "externally managed", make your own first: `python3 -m venv .venv`, then `. .venv/bin/activate`. Or use the system's packages, on Ubuntu
+  `python3-numpy` and `python3-pil`
+- `0000.bin` in this folder. `0001.bin` is optional; it holds the high-resolution versions
+- Disk space: unpacking everything makes about 55,000 files, 21 GB, from `0000.bin`, and 46,000 files, 110 GB, from `0001.bin`
+- Two C libraries, already built for Linux (x86-64). To build them again you need `gcc` and `make`: run `make` in this folder, or `make slz` or
+  `make cloth` for one of them. `make` builds only what is older than its source; `make -B` builds in any case
+  - `librofslz.so` makes unpacking much faster. Without it the scripts still work, only slowly
+  - `librofcloth.so` moves cloth and hair in cutscenes. Without it, use `rof_scene.py --no-physics`
+
+## The scripts
+
+| Script | What it does | Input | Output |
+|---|---|---|---|
+| `rof_list.py` | Lists the archive's entries | `0000.bin` | text or CSV |
+| `rof_pack.py` | Extracts and unpacks everything, one kind of file, or one entry. Also searches the archive for a kind of file | `0000.bin` | folder of `.bin` files |
+| `rof_fsa.py` | Reads models and textures | model or texture `.bin` | `.obj` + `.mtl`, `.dds`, `.png` |
+| `rof_faa.py` | Puts skeleton, skin, textures, animations, expressions and speech into one file | model, animation and voice `.bin` | `.glb` (Blender) |
+| `rof_voice.py` | Shows the mouth movement and expression of a voice line | voice `.bin` | text |
+| `rof_audio.py` | Converts speech, effects and music | voice or sound `.bin` | `.wav` |
+| `rof_fca.py` | Reads collision shapes | collision `.bin` + model `.bin` | text or `.obj` |
+| `rof_physics.py` | Reads physics bodies and joints (ragdolls) | physics `.bin` + model `.bin` | text or `.obj` |
+| `rof_script.py` | Shows the scripts that run events, cutscenes and maps | script `.bin` | text |
+| `rof_scene.py` | Exports a cutscene with its map, cameras, models, animations, speech, sound effects, music and subtitles | script `.bin` + `0000.bin` | text, or `.glb` (Blender) + `.wav` + `.srt` |
+| `rof_mix.py` | Places and mixes the sound of a cutscene. `rof_scene.py` uses it; it does nothing by itself | | |
+| `rof_cloth.py` | Moves cloth and hair by the game's physics. `rof_scene.py` uses it; by itself it lists what is simulated in a model | model `.bin` | text |
+| `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages | text `.bin` | text or `.csv` |
+| `rof_slz.py` | Decompresses a single `.slz` file. `rof_pack.py --unpack` does this for you, so you rarely need it | `.slz` | unpacked file |
+
+`rof_slz.c` is the source of `librofslz.so`, and `rof_cloth.c` that of `librofcloth.so`. `rof_glyphs.txt` is the character table that `rof_text.py` needs. Run any script with `--help` to see its options.
+The scripts import each other, so keep them in one folder.
+
+## Extract everything, or one kind of file
+
+You do not need entry numbers for this:
+
+```sh
+python3 rof_pack.py 0000.bin --extract out/scripts --type script
+python3 rof_pack.py 0000.bin --extract out/small --type image data --normal-only
+```
+
+Leave out `--type` to extract all files: `python3 rof_pack.py 0000.bin --extract out/all`. This needs about 21 GB, and 110 GB more if
+`0001.bin` is there. `--normal-only` leaves out the high-resolution versions in `0001.bin`. The kinds are listed in step 1.
+
+Each entry gets its own folder, for example `out/scripts/10404/`, and the files are always unpacked. If you stop the command, run it
+again to continue: files that are already there are kept. Empty placeholders are left out.
+
+### Which file is what?
+
+Each `--extract` also writes `files.csv` into the output folder. It has one line for every extracted file in that folder: path, kind, size and the
+scripts that can read it. Open it in a spreadsheet, or search it, for example `grep ,model, out/all/files.csv`. For files without a listing:
+
+```sh
+python3 rof_pack.py --identify out/scripts
+```
+
+`--identify` takes files and folders and prints the same information. It looks at the contents, so most files can also be moved or renamed.
+
+The largest kinds, in GB without and with the high-resolution versions: models 10 and 107, text 6 and 11 (it includes the fonts),
+textures 1.5 and 7, sounds 2 and 3.
+
+## Extracting assets, in order
+
+Run these from this folder. Entry 10404 is used as the example because it has characters and animations.
+
+### 1. See what is in the archive
+
+```sh
+python3 rof_list.py 0000.bin --csv > list.csv
+```
+
+Each row is one entry. The entries have no names, only numbers. To find all files of one kind instead, for example all text:
+
+```sh
+python3 rof_pack.py 0000.bin --find text
+```
+
+The kinds are `model animation texture voice sound text collision physics image data script placeholder other`, or `all`.
+[FILETYPES.md](FILETYPES.md) explains them.
+
+Entries with `1` in the `file` column are in `0001.bin`. 345 entries are empty placeholders that
+start with `Dumm`.
+
+#### High-resolution versions
+
+`0001.bin` holds high-resolution versions of 990 entries. Add 100000 to the entry number to get one: 110404 is the
+high-resolution version of 10404. Always give `0000.bin` in the command; the script finds `0001.bin` next to it.
+The files inside have the same names, so every step below works the same way. Textures are usually four times as wide and
+high. The text is identical.
+
+### 2. Extract and unpack an entry
+
+```sh
+python3 rof_pack.py 0000.bin 10404 --unpack --extract out/10404
+```
+
+Always use `--unpack`; the other scripts cannot read compressed files. The listing it prints shows how each file starts, and `files.csv` in the
+output folder names the scripts for each file.
+File names are `POSITION_TYPE_ID.bin`. The type tells you what a file is ([FILETYPES.md](FILETYPES.md) has the full list):
+
+| Type in the name | Content | Next step |
+|---|---|---|
+| `00240000` | Model, with textures | 3 and 4 |
+| `001c0000` | Textures, or text if the listing shows `dcm` | 3 or 7 |
+| `00280000` | Animation | 4 |
+| `00600000` | Sound or voice | 5 and 6 |
+| `00000000` to `00000004` and a few similar | Small sounds, if the listing shows `CAA` | 5 |
+| `002c0000` | Collision shapes | 8 |
+| `00380000` | Physics bodies and joints | 9 |
+| `80000000` | Script | 10 |
+| `10000000`, `00180000` | Text, if the listing shows `dcm` | 7 |
+
+Some entries are one single file instead of a package. They are saved as `ENTRY.bin`. Most of these are music.
+
+174 entries have several parts, one after the other. The first part goes to the folder you give, the others to
+`part0001`, `part0002` and so on inside it.
+
+### 3. Textures and still models
+
+```sh
+python3 rof_fsa.py out/10404/0004_20000000_00004e25/0000_00240000_00014e25.bin --textures out/textures
+python3 rof_fsa.py out/10404/0004_20000000_00004e25/0000_00240000_00014e25.bin --obj out/character.obj
+```
+
+Skip this step if you only want animated models; step 4 includes the textures.
+If a script reports `textures not in these files`, add the files that may contain them with `--also FILE...`.
+
+### 4. Animated models
+
+Match an animation to its character by the last four digits of the folder name: animations in `..._ffff4e25`
+belong to the model in `..._00004e25`. This was right in 98 of 107 tests. The script warns you if the skeletons differ.
+
+```sh
+python3 rof_faa.py out/10404/0016_20000000_ffff4e25/*.bin --model out/10404/0004_20000000_00004e25/0000_00240000_00014e25.bin --glb out/character.glb
+```
+
+Open the result in Blender with File > Import > glTF 2.0. Mouth shapes and expressions should appear as shape keys.
+The speed is 60 frames per second: cutscenes play one animation frame per scene frame, and the recorded speech gives about 59 scene
+frames per second (measured on 1,058 lines). `--fps` changes the speed.
+
+### 5. Sounds and music
+
+```sh
+python3 rof_pack.py 0000.bin 28265 --unpack --extract out/28265
+python3 rof_audio.py out/28265/*.bin --wav out/voices
+python3 rof_pack.py 0000.bin 21 --unpack --extract out/music
+python3 rof_audio.py out/music/00021.bin --wav out/music
+```
+
+Music has 1, 2, 4 or 6 channels. Six channels are 5.1 surround. Four channels are two stereo pairs;
+`--pairs` saves them as two stereo files.
+
+### 6. A character that speaks
+
+Expressions come from a table in entry 20, so extract that once:
+
+```sh
+python3 rof_pack.py 0000.bin 20 --unpack --extract out/20
+python3 rof_voice.py out/28265/0001_00600000_42584e38.bin --table out/20/0003_00020000_00000003/0062_00020000_0000003e.bin
+python3 rof_faa.py --model out/10404/0004_20000000_00004e25/0000_00240000_00014e25.bin --glb out/speaking.glb --voice out/28265/0001_00600000_42584e38.bin --table out/20/0003_00020000_00000003/0062_00020000_0000003e.bin
+```
+
+The `.glb` has no sound. Add the matching `.wav` from step 5 in Blender's video sequencer at the animation's first
+frame, and both run together. The tools do not know which character speaks a line; you choose the pair.
+
+### 7. Text
+
+```sh
+python3 rof_pack.py 0000.bin 10034 --unpack --extract out/10034
+python3 rof_text.py out/10034/*_10000000_*.bin --lang en
+python3 rof_text.py out/10034/*_10000000_*.bin --csv out/10034.csv
+```
+
+The `.csv` opens in a spreadsheet and has the file, message number, language and text. The languages are
+`ja en fr de es it ko zh-Hans zh-Hant`. Entry 20 has the names of items, enemies and so on, one file per language:
+
+```sh
+python3 rof_text.py out/20/0014_*/*.bin --csv out/names.csv
+```
+
+Keep the file names that `rof_pack.py` gives, because they are used to tell the language. The game stores pictures of
+letters, not character codes, so `rof_text.py` recognises them with `rof_glyphs.txt`. A rare character can be wrong.
+
+### 8. Collision shapes
+
+These are the invisible spheres, boxes and capsules that the game tests for contact. The first command lists them, the
+second writes them as meshes, placed on the model from the same folder. The third writes that model:
+
+```sh
+python3 rof_fca.py out/10404/0002_20000000_000013a2/0001_002c0000_000113a2.bin
+python3 rof_fca.py out/10404/0002_20000000_000013a2/0001_002c0000_000113a2.bin --model out/10404/0002_20000000_000013a2/0000_00240000_000113a2.bin --obj out/collision.obj
+python3 rof_fsa.py out/10404/0002_20000000_000013a2/0000_00240000_000113a2.bin --obj out/collision_model.obj
+```
+
+Open both `.obj` files together to compare them.
+
+### 9. Physics
+
+These files describe how a character collapses or how an object tumbles: solid bodies attached to bones, and joints
+between them. The commands work like those in step 8:
+
+```sh
+python3 rof_pack.py 0000.bin 22094 --unpack --extract out/22094
+python3 rof_physics.py out/22094/0000_20000000_00001389/0002_00380000_00011389.bin
+python3 rof_physics.py out/22094/0000_20000000_00001389/0002_00380000_00011389.bin --model out/22094/0000_20000000_00001389/0000_00240000_00011389.bin --obj out/physics.obj
+```
+
+The `.obj` holds the bodies. The joints are only in the list.
+
+### 10. Scripts
+
+A script is the program that runs an event, a cutscene or a map. The first command shows it as readable steps, the second
+lists the models, animations, sounds and voices that it names:
+
+```sh
+python3 rof_script.py out/10404/0000_80000000_000026fe.bin
+python3 rof_script.py out/10404/0000_80000000_000026fe.bin --uses
+```
+
+The listing shows calculations, conditions, jumps and calls in full. Most game commands have the name that the
+developers gave them. A name that ends in `?` is a guess, and `cmd_` with a number means unknown. In cutscenes, `{480 to 600}` shows
+the frames in which an action runs. `FORMATS.md` explains the variables and the main actions. The ids that
+`--uses` prints are the last part of the file names that `rof_pack.py --find` shows. For models,
+add 10000 (hexadecimal): model `000001f8` is the file `..._000101f8.bin`.
+
+### 11. A complete cutscene
+
+The first command unpacks an entry with cutscenes, the second lists the scenes in its script, the third shows what is in scene 3, and the
+last writes it:
+
+```sh
+python3 rof_pack.py 0000.bin 10028 --unpack --extract out/10028
+python3 rof_scene.py out/10028/0000_80000000_00000015.bin
+python3 rof_scene.py out/10028/0000_80000000_00000015.bin --scene 3
+python3 rof_scene.py out/10028/0000_80000000_00000015.bin --scene 3 --glb out/scene3.glb --models 0000.bin
+```
+
+Set Blender's frame rate to 60 before you import the file. It holds every camera, a `camera on screen` that follows the one the game
+shows, the map, the models, an arrow for each light, sound or other object, and lines for the paths. An object that never moves has no line.
+
+`--models` reads the map, the models, their textures and their animations from the archive; you need not extract them first. Models move, change
+their expression, hold on to each other and disappear as the script says. The scenes measured with their map took up to 45 seconds and 8 to 95 MB.
+Without `--models` you get the cameras, arrows and paths only.
+
+The map is everything below the node `map`. Its number comes from the name of the script file (`..._00000015.bin`), so keep that name, or give the
+number with `--map 15`. `--map none` leaves the map out. Clouds, lamps and other things that move by themselves move, and doors, chairs or
+lights that the script moves or hides do so too. Some maps move their lights with the time of day. The script does not contain the time, so the
+export uses noon; `--hour 20` sets another hour. The signs at the exits (`MAPEXIT...`) are there with size 0, because the game turns
+them on only for the player.
+
+If someone speaks in the scene, their mouth and expression move with the line. You also get `out/scene3.wav` (stereo) with the sound of the
+scene: speech, sound effects, footsteps, the background sound of the map, and music. Sounds in the scene get quieter with distance and move
+between left and right, as seen from the camera on screen. `--no-effects` leaves out effects, footsteps and background, `--no-music` the music.
+Cloth and hair move by the game's own physics, with the wind of the map and of the script; `--no-physics` leaves them as the animation has them.
+`--tracks` writes `out/scene3_speech.wav`, `_effects.wav` and `_music.wav` instead, so that you can set their volumes yourself.
+
+In Blender, add the `.wav` in the video sequencer at frame 0, the start of the animation, because a `.glb` cannot hold sound. The speech is
+English; `--speech ja` gives the Japanese voices and `--speech none` leaves the speech out.
+
+`out/scene3.srt` has the English subtitles. A video player shows them if the file has the same name as the video that you render. For other
+languages use `--subtitles`, for example `--subtitles ja en`, which writes `out/scene3.ja.srt` and `out/scene3.en.srt`. `--subtitles none` writes none.
+The languages are the ones of step 7. The times are those of the game, which shows some subtitles at another moment with `--speech ja`.
+Keep the name of the script file: it tells which text belongs to it.
+
+To write all scenes with one command, use `--all` and a folder. Without a script it takes every script in the archive:
+
+```sh
+python3 rof_scene.py out/10028/0000_80000000_00000015.bin --all out/scenes --models 0000.bin
+python3 rof_scene.py --all out/scenes --models 0000.bin
+```
+
+The files are called `00000015_scene03.glb`, `.wav` and `.srt`: the id of the script, then the number of the scene. All other options work too and
+count for every scene. The whole archive is 157 scenes and 11 GB; it took 11 minutes on a computer with 16 threads. Ctrl-C completes the scenes in progress and stops. Run the same command
+again to go on: scenes whose `.glb` is there are skipped, so use a new folder for other options. If a scene fails, the others go on, and the
+end of the output lists what is missing. `--jobs 2` works on fewer scenes at the same time and needs less memory (default: half of the processor's
+threads, at most 6). If the program is killed, a folder `unfinished_...` can stay; delete it.
+
+To use another model, for example a hero in other clothes, extract it and add `--use ID=FILE`, with the model id that the
+listing shows: `--use 000001f8=other.bin`. It must have the same bone names. In file names, a model's id is 10000 (hexadecimal) higher:
+model `000001f8` is the file `..._000101f8.bin`.
+
+glTF cannot store a moving angle of view, so each camera only has the angle of its first frame. All angles are in the camera's
+custom properties `view_frames` and `view_degrees` (horizontal). This Blender script should put them on the cameras. It has not been tried:
+
+```python
+import bpy, math
+for o in bpy.data.objects:
+    if o.type == 'CAMERA' and 'view_frames' in o:
+        o.data.sensor_fit = 'HORIZONTAL'
+        for frame, angle in zip(o['view_frames'], o['view_degrees']):
+            o.data.angle = math.radians(angle)
+            o.data.keyframe_insert('lens', frame=frame)
+```
+
+## Messages you may see
+
+| Message | Meaning |
+|---|---|
+| `not a text file`, `not a sound file` | The file has another type. Check the table in step 2 |
+| `the model has none of the nodes` | The model beside the collision file does not always fit (158 of 3,826 files). Its shapes can only be listed |
+| `exists with another size and was kept` | A different file is already there under this name. Remove it yourself, or choose another folder |
+| `File exists` | The output is already there. Choose another folder or remove the old one yourself |
+| `entry N is stored in 0001.bin, which is not here` | Copy `0001.bin` next to `0000.bin` |
+| `the model has no meshes and the animations do not move it` | The file is only a helper, for example a camera position |
+| `this animation is probably for another character` | Check the number match in step 4 |
+
+## Known limits
+
+- Not opened in Blender yet; the files were checked with separate test code.
+- A model's surface settings are simplified to one colour texture. Which texture that is, is a guess. Holes, transparency and one-sided surfaces are
+  exported. Light beams and flames, which the game adds to the picture, become transparent surfaces, because glTF has nothing closer.
+- About 6% of texture references point to files that were not found (counted in the first part of each entry of `0000.bin`).
+- Text: capital letters in the decorative title font also stand for its small capitals. Control codes such as colours
+  are left out unless you use `--codes`; the meaning of most is not known.
+- Not exported: the `meshWave` surface effect (75 models). Bone constraints (46, mostly sleeves) are left out too, but nothing is lost:
+  the normal tracks of the same bones already hold their result, see `FORMATS.md`.
+- Scripts: under 1% of the lines in the listings are commands without a known name, but the meaning of many values is not known. Scripts can be read, not changed.
+- Scene paths: the direction in which a camera rolls is a guess, and so is the use of the 36 mm film width for the horizontal angle of view. Without `--models`, lights,
+  map parts and wind that the script takes from the map stand at 0, 0, 0, because their position is only in the map. With it, this is so for the few that the map does not have. Camera shake, blur, light and fade effects are not exported.
+- Maps in scenes: lights are arrows, so light the scene yourself. It is not known at which point the map's own movements are when a scene starts; the export starts
+  them at their beginning. Fog, weather and other effects are not included.
+- Subtitles: a line can end before its English voice does, or overlap the next one; the script has it that way. Colours and icons are left out.
+- Sound of scenes: the volumes are those of the game with all volume settings at 0 dB; the game's own default is not known. The listener is assumed to be
+  the camera, every floor sounds like the program's default floor, and the order of the channels in 4- and 6-channel files is assumed.
+  Not included: footsteps that the game adds by itself when a character walks, and music that was already playing before the scene.
+- Cloth and hair: the calculation was read from the game's code and never compared with the running game. The wind has
+  the game's strength and direction, but its gusts are random: in the game they differ from the export. Where a map's wind changes by itself, the
+  export starts it at its beginning, like the map's other movements. Bones without an animation track start from the model's rest pose, which is an assumption.
+  One creature model (`000113a4`) has parts that keep trembling. `rof_faa.py` files have no physics. Scenes exported before physics or wind was added do
+  not have them: export them to a new folder, because `--all` skips scenes that are there already.
+- Scenes with models: for 154 of 1,408 spoken lines the script
+  does not say who speaks; they are only in the `.wav`. Nine lines have no voice file. One animation changes into the next
+  at once, as in the game: no scene asks for blending. Parts of a model that the script hides separately stay visible.
+- A shine that the game draws while it runs, for example on eyes, is invisible.
+- The speed at which one mouth pose fades into the next is not proven.
+
+`FILETYPES.md` helps you recognise files. `FORMATS.md` describes the file formats.
