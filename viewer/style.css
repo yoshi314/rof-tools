@@ -56,3 +56,5 @@ figcaption a { color: #79b4f0; }
 #tiles .icon { cursor: copy; position: absolute; border: 1px solid #ff3bd0; font: 10px/1 system-ui; color: #ff3bd0; text-shadow: 0 0 2px #000, 0 0 2px #000; }
 li button:has(img) { display: grid; grid-template-columns: 52px 1fr; gap: 0 10px; align-items: center; }
 li img { grid-row: span 2; width: 52px; height: 40px; object-fit: contain; background: #555; }
+#view { flex-wrap: wrap; justify-content: flex-end; }
+#view button, #view label { white-space: nowrap; }

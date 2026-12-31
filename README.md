@@ -70,6 +70,7 @@ py -c "import rof_slz, rof_cloth; rof_cloth.library(); print('both work' if rof_
 | `rof_pack.py` | Extracts and unpacks everything, one kind of file, or one entry. Also searches the archive for a kind of file | `0000.bin` | folder of `.bin` files |
 | `rof_fsa.py` | Reads models and textures | model or texture `.bin` | `.obj` + `.mtl`, `.dds`, `.png` |
 | `rof_faa.py` | Puts skeleton, skin, textures, animations, expressions and speech into one file | model, animation and voice `.bin` | `.glb` (Blender) |
+| `rof_blend.py` | Turns a `.glb` of a model into a Blender file. Runs inside Blender: `blender --background --factory-startup --python rof_blend.py -- MODEL.glb OUT.blend`. The viewer uses it | `.glb` | `.blend` |
 | `rof_voice.py` | Shows the mouth movement and expression of a voice line | voice `.bin` | text |
 | `rof_audio.py` | Converts speech, effects and music | voice or sound `.bin` | `.wav` |
 | `rof_fca.py` | Reads collision shapes | collision `.bin` + model `.bin` | text or `.obj` |
@@ -176,6 +177,8 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
   20 to 100 MB for a scene). "heroes in high resolution" below a scene works with and without chosen clothes; it needs `0001.bin` beside `0000.bin`, and its folders are called `high_...`.
   You can delete all these folders at any time. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
 - "Save as .glb" saves the model that you see, with its clothes and the chosen animation, for Blender and other programs.
+- "Save as .blend" makes a Blender file of the same, with the textures inside. The button is there if Blender is installed. If the viewer does not find it, start it
+  with `--blender` and the path of the program. Points without a mesh are hidden in the file; Alt+H in Blender shows them. Older Blender versions than yours cannot always open it.
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
   the models: choose a model and click "Textures". Click a picture to see it in full size, and "save" to get it as PNG. Relief maps (normal maps) come last.
   Five pages hold many small pictures; "outline the single pictures" shows where each one lies.
@@ -594,7 +597,7 @@ for o in bpy.data.objects:
 
 ## Known limits
 
-- Not opened in Blender yet; the files were checked with separate test code.
+- Models with clothes and animations, a weapon and a map were opened in Blender 5.0 and looked right. Cutscenes were checked with separate test code only.
 - A model's surface settings are simplified to one colour texture. Which texture that is, is a guess. Holes, transparency and one-sided surfaces are
   exported. Light beams and flames, which the game adds to the picture, become transparent surfaces, because glTF has nothing closer.
 - About 6% of texture references point to files that were not found (counted in the first part of each entry of `0000.bin`).

@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Look at extracted Resonance of Fate models, animations, sounds, pictures and cutscenes in a web browser.
 
-usage: rof_view.py DIR... [--port 8000] [--names models.csv] [--archive 0000.bin] [--scenes DIR]
+usage: rof_view.py DIR... [--port 8000] [--names models.csv] [--archive 0000.bin] [--scenes DIR] [--blender PROGRAM]
 
 DIR is a folder that rof_pack.py --extract wrote, or a folder that holds several of them. It must contain files.csv.
 Open the address that is printed in a browser; stop the viewer with Ctrl+C. Only this computer can reach it.
 Files are converted when you click them. Only cutscenes are written to disk, because they take up to a minute or more: they go to the folder
 --scenes (viewer/scenes if you leave it out). A folder that rof_scene.py --all wrote can be used too. Cutscenes are read from the archive,
 which is looked for next to the scripts if --archive does not tell where it is. The names come from files.csv; --names reads them from the
-models.csv of rof_tables.py instead. Needs numpy, and Pillow for textures.
+models.csv of rof_tables.py instead. "Save as .blend" needs Blender; --blender tells where it is if it is not found. Needs numpy, and Pillow for textures.
 """
 import argparse, collections, concurrent.futures, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np
-import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_tables, rof_text, rof_voice, rof_wear
+import rof_audio, rof_blend, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_tables, rof_text, rof_voice, rof_wear
 
 ID = re.compile(r'_([0-9a-f]{4})([0-9a-f]{4})\.bin$')
 FOLDER = re.compile(r'\d+_[0-9a-f]{8}_([0-9a-f]{4})([0-9a-f]{4})$')
@@ -531,6 +531,28 @@ class Library:
         return f.getvalue(), s.channels
 
 
+class Blender:
+    """Makes .blend files with Blender, which runs in the background without a window"""
+    def __init__(self, program):
+        self.program, self.turn = program, threading.Semaphore(2)
+
+    def convert(self, data):
+        with self.turn, tempfile.TemporaryDirectory(prefix='rof_blend_') as d:
+            source, target = os.path.join(d, 'model.glb'), os.path.join(d, 'model.blend')
+            with open(source, 'wb') as f:
+                f.write(data)
+            try:
+                r = subprocess.run([self.program, '--background', '--factory-startup', '--python-exit-code', '1', '--python', rof_blend.__file__, '--', source, target],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+            except subprocess.TimeoutExpired:
+                raise ValueError('Blender did not finish within 10 minutes')
+            if r.returncode or not os.path.isfile(target):
+                why = [x for x in r.stdout.decode('utf-8', 'replace').split('\n') if 'Error' in x]
+                raise ValueError('Blender could not make the file' + (': ' + why[-1].strip() if why else ''))
+            with open(target, 'rb') as f:
+                return f.read()
+
+
 class Studio:
     """Converts cutscenes with rof_scene.py, each in a process of its own, and keeps them in a folder"""
     def __init__(self, library, archive, folder):
@@ -663,10 +685,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api(self, part, wear, high=False):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'subtitles': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
+        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'subtitles': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1, 'blend': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
-        if wear and not (what in ('model', 'info', 'pictures', 'picture', 'save') and WEAR.fullmatch(wear) or what in ('scene', 'film') and ITEMS.fullmatch(wear)):
+        if wear and not (what in ('model', 'info', 'pictures', 'picture', 'save', 'blend') and WEAR.fullmatch(wear) or what in ('scene', 'film') and ITEMS.fullmatch(wear)):
             return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
         more = (wear, self.server.studio.archive) if wear else ()
@@ -677,7 +699,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(404, 'text/plain', b'not found')
         if what == 'voice' and not (numbers[1] < len(L.items) and L.items[numbers[1]].kind == 'model'):
             return self.answer(404, 'text/plain', b'not found')
-        if what in ('animation', 'save') and len(numbers) > 1 and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
+        if what in ('animation', 'save', 'blend') and len(numbers) > 1 and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
             return self.answer(404, 'text/plain', b'not found')
         if what == 'list':
             return self.answer(200, 'application/json', json.dumps(L.listing(), separators=(',', ':')).encode())
@@ -692,15 +714,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if data is None:
                 return self.answer(404, 'text/plain', b'not found')
             return self.answer(200, 'application/zip' if what == 'icons' else 'image/png', data, {'Cache-Control': 'private, max-age=3600'})     # the page adds the time of its start to the address
+        if what == 'blend' and not self.server.blender.program:
+            raise ValueError('Blender was not found. Start the viewer with --blender and the path of the program')
         with L.lock:
             if what == 'outfits':
                 kind, data = 'application/json', json.dumps(L.outfits(self.server.studio.archive)).encode()
             elif what == 'model':
                 kind, data = 'model/gltf-binary', L.model(*numbers, *more)[3]
-            elif what == 'save':
+            elif what in ('save', 'blend'):
                 kind, data = 'model/gltf-binary', L.save(numbers[0], *(numbers[1:] or [None]), *more)
             elif what == 'info':
-                kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers, *more)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers, *more)[1].tris}).encode()
+                kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'blender': bool(self.server.blender.program), 'missing': L.model(*numbers, *more)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers, *more)[1].tris}).encode()
             elif what == 'animations':
                 kind, data = 'application/json', json.dumps(L.animations(*numbers)).encode()
             elif what == 'voice':
@@ -711,6 +735,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 data, channels = L.sound(*numbers)
                 return self.answer(200, 'audio/wav', data, {'X-Channels': str(channels)})
+        if what == 'blend':                                            # not inside the lock: the viewer can go on meanwhile
+            kind, data = 'application/octet-stream', self.server.blender.convert(data)
         self.answer(200, kind, data)
 
     def scene(self, wear, high, what, n=0, japanese=0, file=0):
@@ -755,7 +781,10 @@ def main():
     p.add_argument('--names')
     p.add_argument('--archive', default=os.path.join(os.path.dirname(HERE), '0000.bin'))
     p.add_argument('--scenes', default=os.path.join(HERE, 'scenes'))
+    p.add_argument('--blender', metavar='PROGRAM')
     a = p.parse_args()
+    if a.blender and not shutil.which(a.blender):
+        p.error(f'{a.blender} is not a program')
     for d in a.folders:
         if not os.path.isdir(d):
             p.error(f'{d} is not a folder')
@@ -768,6 +797,7 @@ def main():
     except OSError as x:
         raise SystemExit(f'rof_view: port {a.port}: {x.strerror}. Choose another one with --port')
     s.library, s.daemon_threads = L, True
+    s.blender = Blender(a.blender or rof_blend.find())
     s.studio = Studio(L, a.archive, a.scenes)
     threading.Thread(target=L.read_scenes, daemon=True).start()
     signal.signal(signal.SIGTERM, signal.default_int_handler)

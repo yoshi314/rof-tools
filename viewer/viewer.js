@@ -177,6 +177,8 @@ async function putModel(n, me, stay = false) {
     if (!stay) lookAtModel();
     $('about').textContent = `${info.triangles.toLocaleString('en')} triangles · ${info.file}`;
     $('view').hidden = false;
+    blender = info.blender;
+    $('save-blend').hidden = !blender || $('save-model').hidden;
     const heroes = info.missing.some(x => x.startsWith('ZS')) && !info.clothes;
     say(!info.missing.length ? '' : heroes ? 'The textures of the clothes are missing. Extract entry 61 too, then start the viewer again.'
       : `${info.missing.length} textures are not in the extracted files near this model`);
@@ -289,21 +291,27 @@ async function dress(n, undo) {
     fail(e);
   }
 }
-$('save-model').addEventListener('click', async () => {
+let blender = false;                               // whether the server found Blender
+async function saveModel(button, what, ending) {
   const n = shown, m = action && motion !== null ? motion : null, me = busy;
   if (n === null) return;
-  say('Making the file…');
+  say(what === 'blend' ? 'Blender is making the file…' : 'Making the file…');
+  button.disabled = true;
   try {
-    const data = await (await get(`save/${n}${m === null ? '' : '/' + m}${wearOf(n)}`)).blob(), a = document.createElement('a');
+    const data = await (await get(`${what}/${n}${m === null ? '' : '/' + m}${wearOf(n)}`)).blob(), a = document.createElement('a');
     a.href = URL.createObjectURL(data);
-    a.download = `${document.querySelector('h1').textContent.trim().replace(/[^\w-]+/g, '_') || 'model'}.glb`;
+    a.download = `${document.querySelector('h1').textContent.trim().replace(/[^\w-]+/g, '_') || 'model'}${ending}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     if (me === busy) say('');
   } catch (e) {
     if (me === busy) fail(e);
+  } finally {
+    button.disabled = false;
   }
-});
+}
+$('save-model').addEventListener('click', e => saveModel(e.currentTarget, 'save', '.glb'));
+$('save-blend').addEventListener('click', e => saveModel(e.currentTarget, 'blend', '.blend'));
 $('undress').addEventListener('click', () => {
   const h = heroOf(seen);
   if (!h) return;
@@ -477,7 +485,7 @@ async function showScene(n, at = null) {
     $('language').value = state.languages.includes(wanted) ? wanted : '';
     $('view').hidden = $('player').hidden = $('film').hidden = $('game-label').hidden = false;
     $('game-label').hidden = !eye;
-    $('textures').hidden = $('save-model').hidden = true;
+    $('textures').hidden = $('save-model').hidden = $('save-blend').hidden = true;
     $('dressed-label').hidden = !worn;
     $('fine-label').hidden = !state.high;
     $('follow-label').hidden = true;
@@ -500,6 +508,7 @@ function endFilm() {
   if (gridBefore !== null) $('grid').checked = gridBefore;
   gridBefore = null;
   $('textures').hidden = $('save-model').hidden = false;
+  $('save-blend').hidden = !blender;
   $('face-label').hidden = $('dressed-label').hidden = $('fine-label').hidden = true;
   for (const x of document.querySelectorAll('.scene-only')) x.hidden = false;
   $('film').hidden = $('subtitle').hidden = $('game-label').hidden = true;
@@ -630,7 +639,7 @@ async function showVoice(i) {
     $('about').textContent = i.small;
     $('player').hidden = $('film').hidden = $('face-label').hidden = false;
     for (const x of document.querySelectorAll('.scene-only')) x.hidden = true;
-    $('save-model').hidden = true;
+    $('save-model').hidden = $('save-blend').hidden = true;
     say(note);
     playFilm(true);
   } catch (e) {
