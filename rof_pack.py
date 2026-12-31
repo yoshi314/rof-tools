@@ -39,17 +39,22 @@ KINDS = [
     ('collision', b' FCA', '002c0000', 'invisible collision shapes', 'rof_fca.py'),
     ('physics', None, '00380000', 'solid bodies and joints (ragdoll)', 'rof_physics.py'),
     ('image', b'\x89PNG', '00020000', 'ordinary PNG picture', 'any image viewer'),
-    ('data', None, '00020000', 'tables of numbers, various layouts', ''),
+    ('data', None, '00020000', 'tables of numbers, various layouts', 'rof_tables.py (only entry 20)'),
     ('script', b'SNC-', '80000000', 'program that runs an event, cutscene or map', 'rof_script.py, rof_scene.py'),
+    ('sprites', b' DTA', '00200000', 'where each small picture lies in a texture', ''),
+    ('flare', b'FLHC', '00340000', 'lens flare of a map', ''),
+    ('shade', None, '00400000', 'dark edges drawn over the screen', ''),
+    ('shaders', None, '', 'graphics card programs and their cache', ''),
     ('placeholder', b'Dumm', '', 'empty entry', ''),
     ('other', None, '', 'anything else', ''),
 ]
 TAGS = {k[1]: k[0] for k in KINDS if k[1]}
+TAGS.update({b'21hA': 'shaders', b'OSPA': 'shaders', b'\0\0\0\6': 'shaders'})  # single files, entries 2, 6 and 3
 
 
 def kind_of(typ, head):
     """Name of a file's kind. The first bytes decide; the type number (None for a single file) only if they are unknown."""
-    return TAGS.get(bytes(head[:4])) or {0x380000: 'physics', 0x20000: 'data'}.get(typ, 'other')
+    return TAGS.get(bytes(head[:4])) or {0x380000: 'physics', 0x20000: 'data', 0x400000: 'shade'}.get(typ, 'other')
 
 
 def show_types():

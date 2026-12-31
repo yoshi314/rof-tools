@@ -404,3 +404,58 @@ The heights `h` start at 0. Every step of 1/60 s adds the drops that are due, ea
 `new = (2 h - before + speed / 60 * (sum of the 4 neighbours - 4 h)) / (1 + damping)`. The game runs 100 steps before it shows the model.
 Without bit 0, speed and drops are also divided by a size taken from the model; it was assumed to be 1. With that, a trial calculation for
 `WaterSurface` (32 x 48 cells, 7,200 x 11,200 units) gave heights of 0.12 units at most. This comes from the program's code and was not compared with the running game.
+
+## Small types
+
+Worked out from the files, and checked on every file of the type. No script reads them yet.
+
+**Sprites, `DTA`.** Header: tag, u32 size, 8 bytes 0, u32 pages (always 1), u32 count, float width and height of the page. Then 28 bytes for each picture:
+floats left, top, right, bottom (0 to 1), float width and height, u32 0. The page is measured for a screen 720 lines high, so a page of 1365 x 683 is a texture of 2048 x 1024.
+In entry 20 the size in the header is 8 bytes short of the file. An older form without a tag has a 16-byte header and 24 bytes per picture (from the program's code).
+
+**Lens flare, `FLHC`.** u32 number of flares (always 1), 8 bytes unused. Then for each flare 64 bytes: 4 floats, colour, u32 size of the flare (0x14), u8 number of elements (0x18), 3 switches, float, name (0x20).
+Each element is u32 number, u32 kind, then its values; kinds 0 and 2 have 48 bytes, 1 and 3 have 64. The meaning of the values was not worked out. 93 maps use 16 different flares.
+
+**Shade, type `00400000`.** Big-endian. 8 bytes `01 01 00 01 00 00 00 00`, u32 number of shapes, one byte per shape (probably the drawing order), then for each shape a u8 number of points and
+12 bytes per point: float x and y on a screen of 1280 x 720, colour as red, green, blue, opacity. Three points make a triangle. All are black and fade from opacity 0 to 195 or 255.
+The program's reader allows several layers and steps; every file here has one.
+
+**Shaders, entry 3.** Big-endian u32 6, u32 count, 8 bytes 0, then a u32 offset for each; the highest bit is a mark of unknown meaning. At the offset: little-endian u32 size, then the `DXBC` file.
+
+**Directories.** 32-byte header with the count in the last 4 bytes, then 32 bytes for each file: u32 type, offset, size, a number, id, 12 bytes 0. Entry 9000 (compressed) is big-endian, the two in entry 50 are little-endian.
+They describe entries 9001, 9100 and 9101.
+
+**Tables, `data`.** See the next section. Small ones in entries 7000 to 7215 are a single number, or u32 count and then that many numbers: u32 in the entries from 7100 to 7115, u16 in the others.
+
+## Tables of entry 20 (`rof_tables.py`)
+
+u32 number of rows, then the rows, all of the same length, and up to 15 bytes 0. A row starts with its number (u32). 85 of the 88 files in the packages 0, 1, 3 and 4 are like this;
+files 12, 54 and 58 of package 3 hold chapter, level and save names as UTF-16. Below, `1/3` is file 3 of package 1. Offsets count from the start of a row.
+
+Names are in package 14. Item N has the name N + 117 and the description N + 2165, character N has the name N + 95325. The proof is in `1/3` and `3/13`: some of their columns are
+the alphabetical places of the names, for `1/3` 0x3E to 0x46 in English, French, German, Spanish and Italian, for `3/13` 0x16 in English. They fit only with these numbers.
+Names 1 to 117 (`The Last Line`, `Drum Pixie`...) are another list; what uses it is not known.
+
+`1/3`, items, 76 bytes: 0x04 price, 0x08 row in `1/9` (grenades, bullets, medicine), 0x0C row in `1/10` (hexes), 0x10 row in `1/11` (guns), 0x14 row in `1/7` (gun parts),
+0x18 row in `1/2` (worn items), 0x1C row in `1/4` (clothes), 0x28 row in `1/6` (recipe), 0x30 u16 most you can carry, 0x32 u16 weight, 0x34 u8 probably the picture, 0x3C u16 places in the alphabet.
+
+`1/6`, recipes, 52 bytes: 0x04 how many it makes, 0x08 6 x u16 ingredients, 0x14 6 x u32 numbers, 0x2C cost, 0x30 is 1 for some, mostly exchanges for coins.
+
+`1/7`, gun parts: 0x08 row in `3/36`. `3/36`: 0x18 bullets, 0x1C time between shots, 0x20 charge speed, 0x24 float spread, 0x28 float charge acceleration. For parts these are added to the gun.
+
+`1/2`, worn items: 0x04 row in `3/46`, then floats that multiply: 0x10 experience, 0x14 item drops, 0x18 smackdown damage, 0x1C knockback, 0x20 bonus shots.
+`3/46`: floats that multiply the damage: 0x08 physical, 0x0C fire, 0x10 ice, 0x14 electric, 0x18 poison.
+
+35 numbers that the descriptions give (bullets, damage cuts) were compared with these columns, and all fit. The names of the other columns follow from which items change them.
+
+Guns, as the program finds their values (function at 0x1412f6520): item 0x10, row in `1/11`, 0x08, row in `1/1`. There 0x04 is the model, 0x08 the type (1 handgun, 4 machine gun),
+0x0C the row in `3/36` and 0x10 the row in `3/35`. `3/35`, shots, 60 bytes: 0x08 and 0x0C damage, 0x20 float knockback, 0x38 float HP break. Items that are used up have a
+row in `1/9`. If byte 0x0C is 1, they are bullets and 0x08 is their row in `3/35`; their values replace those of the gun where they are greater than 0. If it is 0, they are thrown items
+or medicine and 0x04 is a row in `1/1`, as for guns. The damage of medicine is negative, so it probably heals. The values of all parts in `3/36` are added to those of the gun.
+`PDW-XN.VMAX` (item 1024) has no row in `1/11`, so it has no values.
+
+`3/21`, 306 rows, everything that can stand in a fight: 0x08 model, 0x10 row in `3/24`, 0x48 8 x u32 parts, rows in `3/31`, 0x80 number in the enemy record. `3/24` 0x04 and `3/31` 0x08
+are rows in `3/26`, where 0x0C is the health. The info screen (0x1415f2a20) shows the text 95325 + model, the
+health of the body times the float at 0x08 of `3/16`, and a second number from 0x141566eb0: the root of (health of body and parts / 3), at least 1. That is probably the level.
+`3/16` has 10 rows with factors from 1 to 5; a stored number from 1 to 10 picks the row, probably the difficulty.
+`3/13`, characters, 36 bytes: row number = model number, 0x14 alphabetical places.

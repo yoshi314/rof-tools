@@ -34,6 +34,7 @@ The scripts only read the archive. They never change it, never run the game, and
 | `rof_mix.py` | Places and mixes the sound of a cutscene. `rof_scene.py` uses it; it does nothing by itself | | |
 | `rof_cloth.py` | Moves cloth and hair by the game's physics. `rof_scene.py` uses it; by itself it lists what is simulated in a model | model `.bin` | text |
 | `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages | text `.bin` | text or `.csv` |
+| `rof_tables.py` | Writes items, recipes, enemies, character names and all number tables of entry 20 | `0000.bin` | `.csv` |
 | `rof_slz.py` | Decompresses a single `.slz` file. `rof_pack.py --unpack` does this for you, so you rarely need it | `.slz` | unpacked file |
 
 `rof_slz.c` is the source of `librofslz.so`, and `rof_cloth.c` that of `librofcloth.so`. `rof_glyphs.txt` is the character table that `rof_text.py` needs. Run any script with `--help` to see its options.
@@ -84,7 +85,7 @@ Each row is one entry. The entries have no names, only numbers. To find all file
 python3 rof_pack.py 0000.bin --find text
 ```
 
-The kinds are `model animation texture voice sound text collision physics image data script placeholder other`, or `all`.
+The kinds are `model animation texture voice sound text collision physics image data script sprites flare shade shaders placeholder other`, or `all`.
 [FILETYPES.md](FILETYPES.md) explains them.
 
 Entries with `1` in the `file` column are in `0001.bin`. 345 entries are empty placeholders that
@@ -187,7 +188,18 @@ The `.csv` opens in a spreadsheet and has the file, message number, language and
 python3 rof_text.py out/20/0014_*/*.bin --csv out/names.csv
 ```
 
-Keep the file names that `rof_pack.py` gives, because they are used to tell the language. The game stores pictures of
+For items there is more: prices, stats and recipes. This command reads `0000.bin` directly:
+
+```sh
+python3 rof_tables.py 0000.bin out/tables
+```
+
+It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names of the models) and all tables as plain numbers in the
+folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, 10 steps, probably the difficulty).
+The level is computed with the formula of the program. Negative damage belongs to medicine and probably heals. `enemies.csv` also has other
+targets, such as drums and switches. The model number is that of the model files: 5301 is `000014b5`, and the file has `000114b5`.
+
+For `rof_text.py`, keep the file names that `rof_pack.py` gives, because they are used to tell the language. The game stores pictures of
 letters, not character codes, so `rof_text.py` recognises them with `rof_glyphs.txt`. A rare character can be wrong.
 
 ### 8. Collision shapes
