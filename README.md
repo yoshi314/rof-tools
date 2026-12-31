@@ -59,7 +59,7 @@ py -c "import rof_slz, rof_cloth; rof_cloth.library(); print('both work' if rof_
 
 - "cannot be loaded" usually means that Python and the DLL are for different processors. Both must be 64-bit x86; Python for ARM needs `-target aarch64-windows-gnu` with Zig.
 - Type `py` instead of `python3` in the commands of this file. Commands with `for`, `awk` or `\` at the end of a line are for a Linux shell: use WSL or Git Bash.
-  The four `extract_....sh` scripts also need WSL; they were not tried in Git Bash.
+  The `extract_....sh` scripts also need WSL; they were not tried in Git Bash.
   PowerShell and cmd do not replace `*.bin` by the file names. In PowerShell write `(Get-Item out\10404\0016_20000000_ffff4e25\*.bin)` instead.
 - If Japanese text gives a `UnicodeEncodeError`, type `$env:PYTHONUTF8 = 1` in PowerShell, or `set PYTHONUTF8=1` in cmd, and try again.
 
@@ -92,10 +92,11 @@ The scripts import each other, so keep them in one folder.
 
 ## Ready-made scripts for the most common jobs
 
-Four small shell scripts call the Python scripts with sensible options. They only need `0000.bin` in this folder:
+Five small shell scripts call the Python scripts with sensible options. They only need `0000.bin` in this folder:
 
 | Command | What you get | Where | Size |
 |---|---|---|---|
+| `./extract_all.sh` | All files of the game in normal resolution, unpacked but in the game's own formats, with names in `files.csv`. The viewer needs these. `--high` adds everything from `0001.bin` (110 GB more) | `out/all` | 21 GB |
 | `./extract_heroes.sh` | Models of the three heroes and all their clothes, in high resolution (needs `0001.bin`); `--normal` for normal resolution | `out/high` | 5 GB |
 | `./extract_maps.sh` | All maps as `.glb`, with relief and shine. `--list` shows them, `./extract_maps.sh out/maps_shine 15 83` writes only two | `out/maps_shine` | 7 GB |
 | `./extract_cutscenes.sh` | All 157 cutscenes as `.glb` with relief and shine, `.wav` with English speech and `.srt` in nine languages; `--japanese` for Japanese speech | `out/scenes_shine` | 13 GB |
@@ -107,7 +108,7 @@ Four small shell scripts call the Python scripts with sensible options. They onl
 - They are for a Linux shell. On Windows use WSL.
 - To change something, open them in a text editor: each ends with the Python command that it runs. The rest of this file explains those commands.
 
-The viewer with everything needs the files of the next sections too, see [Look at the files in a browser](#look-at-the-files-in-a-browser).
+To look at the files, run `./extract_all.sh` and then `python3 viewer/rof_view.py out/all`, see [Look at the files in a browser](#look-at-the-files-in-a-browser).
 
 ## Extract everything, or one kind of file
 
@@ -169,7 +170,14 @@ The viewer in the folder `viewer` shows models with their textures and animation
 - `files.csv` tells the viewer which files there are. `rof_pack.py --extract` writes it into the output folder, with the names if you give `--names models.csv`.
   Without it the viewer does not start.
 
-So run the commands in this order:
+`./extract_all.sh` makes both, with all files of the game (21 GB). Then start the viewer:
+
+```sh
+./extract_all.sh
+python3 viewer/rof_view.py out/all
+```
+
+To extract only the kinds of files that the viewer shows, run the commands yourself, in this order:
 
 ```sh
 python3 rof_tables.py 0000.bin out/names
