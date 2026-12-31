@@ -8,6 +8,7 @@ usage: rof_pack.py ARCHIVE --extract DIR [--type KIND...] [--normal-only]
        rof_pack.py ARCHIVE --find KIND...     search the whole archive for files of these kinds
        rof_pack.py --identify PATH...         tell the kind of files that are already extracted, and which script reads them
        rof_pack.py --types                    explain the kinds of files
+       ... --names models.csv                 with --extract, --find or --identify: also show whom a model shows
 Without ENTRY_ID, --extract always unpacks and writes DIR/ENTRY_ID/... for each entry. Files that are already there are kept, so
 you can stop it and run it again to continue. --normal-only leaves out the high-resolution versions in 0001.bin.
 With --unpack, SLZ data is decompressed and packages found inside it are opened too.
@@ -15,7 +16,9 @@ Without it, compressed records are written as stored (.slz). An entry that is on
 package (some sounds) is written as DIR/ENTRY_ID.bin. Many entries have several parts, one after the other: the first is
 written to DIR, the others to DIR/part0001, DIR/part0002... The archive is never modified.
 
---extract also writes DIR/files.csv: path, kind, size and scripts of every extracted file in DIR, those of earlier runs too.
+--extract also writes DIR/files.csv: path, kind, size, scripts and name of every extracted file in DIR, those of earlier runs too.
+The name (character or enemy) is only known for models, and needs --names with the models.csv that rof_tables.py writes.
+Without --names, the names of an older files.csv are kept.
 --identify prints the same for files and folders. Both go by the first bytes, then by the type number in the name.
 
 KIND is a name from --types (model, text, ...), a tag (FSA), a type number (00240000), or all. Each line of the result
@@ -334,7 +337,7 @@ def quiet():
     signal.signal(signal.SIGINT, signal.SIG_IGN)                  # Ctrl+C is handled by the main process
 
 
-def extract_all(archive, out, wanted, normal_only):
+def extract_all(archive, out, wanted, normal_only, names=None):
     matcher(wanted)                                               # reports a wrong kind before the work starts
     jobs, skipped = all_entries(archive, normal_only)
     count, size, kept, empty, bad, shown = collections.Counter(), 0, 0, 0, 0, time.time()
@@ -364,13 +367,13 @@ def extract_all(archive, out, wanted, normal_only):
         print(f'{empty} empty placeholder files left out')
     for name, n in skipped.items():
         print(f'{n} entries were not read: {name} is missing or incomplete', file=sys.stderr)
-    bad += write_listing(out)
+    bad += write_listing(out, names)
     if stopped:
         sys.exit(stopped + '\nRun the same command again to continue')
     return bad
 
 
-def find(archive, wanted):
+def find(archive, wanted, names):
     match = matcher(wanted)
     jobs, skipped = all_entries(archive)
     count, entries, bad = collections.Counter(), set(), 0
@@ -383,7 +386,8 @@ def find(archive, wanted):
             for path, typ, head, size in found:
                 k = kind_of(typ, head)
                 if match(typ, head):
-                    print('%-7d %-12s %10d  %s' % (eid, k, size, path if path != '.bin' else '%05d.bin' % eid))
+                    who = name_of(path, k, names)
+                    print('%-7d %-12s %10d  %s%s' % (eid, k, size, path if path != '.bin' else '%05d.bin' % eid, who and '  ' + who))
                     count[k] += 1
                     entries.add(eid)
     print('%d files in %d entries%s' % (sum(count.values()), len(entries), ': ' + ', '.join(f'{n} {k}' for k, n in count.most_common()) if count else ''), file=sys.stderr)
@@ -392,9 +396,28 @@ def find(archive, wanted):
     return bad
 
 
-NAME = re.compile(r'\d{4}_([0-9a-f]{8})_[0-9a-f]{8}\.(bin|slz)|(\d{5,6}|part\d{4}|file)\.(bin|slz)')     # the names that --extract gives
+NAME = re.compile(r'\d{4}_([0-9a-f]{8})_([0-9a-f]{8})\.(bin|slz)|(\d{5,6}|part\d{4}|file)\.(bin|slz)')     # the names that --extract gives
 LISTING = 'files.csv'
-COLUMNS = ['file', 'kind', 'size', 'scripts']
+COLUMNS = ['file', 'kind', 'size', 'scripts', 'name']
+
+
+def read_names(path):
+    """{file id: name} from the models.csv of rof_tables.py"""
+    names = {}
+    with open(path, newline='', encoding='utf-8-sig') as f:
+        r = csv.DictReader(f)
+        if not {'id', 'name', 'what'} <= set(r.fieldnames or ()):
+            sys.exit(f'error: {path} is not a models.csv of rof_tables.py')
+        for x in r:
+            i = int(x['id'], 16)
+            names[i] = '; '.join(filter(None, [names.get(i), ('part of ' if x['what'] == 'part' else '') + x['name']]))
+    return names
+
+
+def name_of(path, kind, names):
+    """Whom a model shows; the id is in the file name"""
+    m = NAME.fullmatch(path.rsplit('/', 1)[-1]) if kind == 'model' else None
+    return names.get(int(m[2], 16), '') if m and m[2] else ''
 
 
 def identify(path):
@@ -426,16 +449,21 @@ def files_in(folder, extracted=False):
                 yield os.path.join(d, n)
 
 
-def write_listing(out):
+def write_listing(out, names=None):
     """Write DIR/files.csv. An older listing is replaced, any other file of that name is kept. Returns the number of errors."""
     name = os.path.join(out, LISTING)
     if not os.path.isdir(out):
         return 0                                                  # nothing was extracted
+    old = {}
     if os.path.lexists(name):
         with open(name, 'rb') as f:
-            if f.readline(200).strip() != ','.join(COLUMNS).encode():
+            head = f.readline(200).strip().decode('latin-1').split(',')
+            if head not in (COLUMNS, COLUMNS[:-1]):               # listings had no names at first
                 print(f'{name} is not a listing of this script and was kept; no listing written', file=sys.stderr)
                 return 1
+        if names is None and head == COLUMNS:
+            with open(name, newline='', encoding='utf-8') as f:
+                old = {x['file']: x['name'] for x in csv.DictReader(f)}
     n = bad = 0
     try:
         with open(name + '.tmp', 'w', newline='', encoding='utf-8') as f:
@@ -448,7 +476,8 @@ def write_listing(out):
                     bad += 1
                     print(f'error: {x}', file=sys.stderr)
                     continue
-                w.writerow([os.path.relpath(p, out).replace(os.sep, '/'), kind, size, tools])
+                p = os.path.relpath(p, out).replace(os.sep, '/')
+                w.writerow([p, kind, size, tools, old.get(p, '') if names is None else name_of(p, kind, names)])
                 n += 1
         os.replace(name + '.tmp', name)
     except OSError as x:                                          # for example a full disk
@@ -460,7 +489,7 @@ def write_listing(out):
     return bad
 
 
-def show_identity(paths):
+def show_identity(paths, names):
     count, bad = collections.Counter(), 0
     print('%-12s %10s  %-28s %s' % ('KIND', 'SIZE', 'READ IT WITH', 'FILE'))
     for path in paths:
@@ -473,7 +502,8 @@ def show_identity(paths):
                 bad += 1
                 print(f'error: {x}', file=sys.stderr)
                 continue
-            print('%-12s %10d  %-28s %s' % (kind, size, tools or '-', p))
+            who = name_of(p.replace(os.sep, '/'), kind, names)
+            print('%-12s %10d  %-28s %s%s' % (kind, size, tools or '-', p, who and '  ' + who))
             count[kind] += 1
     print('%d files%s' % (sum(count.values()), ': ' + ', '.join(f'{n} {k}' for k, n in count.most_common()) if count else ''), file=sys.stderr)
     return bad
@@ -553,19 +583,23 @@ def main():
     ap.add_argument('--normal-only', action='store_true', help='with --extract and no ENTRY_ID: without the high-resolution versions')
     ap.add_argument('--identify', metavar='PATH', nargs='+', help='files or folders that are already extracted')
     ap.add_argument('--types', action='store_true')
+    ap.add_argument('--names', metavar='CSV', help='models.csv of rof_tables.py: show whom each model shows')
     a = ap.parse_args()
     if a.types:
         return show_types()
+    if a.names and not (a.identify or a.find or a.extract):
+        ap.error('--names needs --extract, --find or --identify')
+    names = read_names(a.names) if a.names else None              # read first: a wrong file is reported before the work starts
     if a.identify:
         if a.archive or a.file or a.extract or a.find or a.type or a.unpack or a.normal_only:
             ap.error('--identify takes only files and folders')
-        return show_identity(a.identify) > 0
+        return show_identity(a.identify, names or {}) > 0
     if a.find:
         if not a.archive or a.entry is not None or a.file or a.extract:
             ap.error('--find only lists files. To write them: rof_pack.py 0000.bin --extract DIR --type KIND')
-        return find(a.archive, a.find) > 0
+        return find(a.archive, a.find, names or {}) > 0
     if a.archive and a.entry is None and not a.file and a.extract:
-        return extract_all(a.archive, a.extract, a.type, a.normal_only) > 0
+        return extract_all(a.archive, a.extract, a.type, a.normal_only, names) > 0
     if a.type or a.normal_only:
         ap.error('--type and --normal-only need ARCHIVE and --extract DIR, without ENTRY_ID')
     if a.file:
@@ -584,7 +618,7 @@ def main():
             count += 1
         print(total, 'records' + (f' in {count} parts' if count > 1 else ''), file=sys.stderr)
         if a.extract:
-            return write_listing(a.extract) > 0
+            return write_listing(a.extract, names) > 0
     except (ValueError, FileExistsError) as x:
         sys.exit(f'error: {x}')
 

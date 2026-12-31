@@ -454,8 +454,8 @@ row in `1/9`. If byte 0x0C is 1, they are bullets and 0x08 is their row in `3/35
 or medicine and 0x04 is a row in `1/1`, as for guns. The damage of medicine is negative, so it probably heals. The values of all parts in `3/36` are added to those of the gun.
 `PDW-XN.VMAX` (item 1024) has no row in `1/11`, so it has no values.
 
-`3/21`, 306 rows, everything that can stand in a fight: 0x08 model, 0x10 row in `3/24`, 0x48 8 x u32 parts, rows in `3/31`, 0x80 number in the enemy record. `3/24` 0x04 and `3/31` 0x08
-are rows in `3/26`, where 0x0C is the health. The info screen (0x1415f2a20) shows the text 95325 + model, the
+`3/21`, 306 rows, everything that can stand in a fight: 0x08 character (row in `3/13`, not a model file), 0x10 row in `3/24`, 0x48 8 x u32 parts, rows in `3/31`, 0x80 number in the enemy record. `3/24` 0x04 and `3/31` 0x08
+are rows in `3/26`, where 0x0C is the health and 0x04 the model of the body or part (the file has this number + 0x10000). The info screen (0x1415f2a20) shows the text 95325 + character, the
 health of the body times the float at 0x08 of `3/16`, and a second number from 0x141566eb0: the root of (health of body and parts / 3), at least 1. That is probably the level.
 `3/16`, 12 bytes, 10 rows, is the difficulty: 0x04 factor for the number of active enemies, 0x08 factor for health and attack damage. The row is in bits 0 to 3 at 0x1A0 of the save; the name is text 108357 + row.
 The menu (0x1416159e0) writes it and lists one level more than have a clear count above 0 (bytes from 0x124 on, one for each level, at most 99; names from text 133760 on).
@@ -532,4 +532,4 @@ The flags of the bonuses are at 0xBC to 0xC0 of the hit (penetration, stun, full
 Penetration adds direction + 8, hyper damage takes all 16. Stun is bit 4 at 0xEC of the state object, its time at 0x28; the 90 comes from `3/0` row 5, 0x0C. Charge cancel calls 0x141500560,
 which clears the list of targets with their charge. `3/24` 0x40 float factor for knockdown, 0x4C float chance for full scratch, 0x2A u8 1: a hit on the body does not stun.
 
-`3/13`, characters, 36 bytes: row number = model number, 0x14 alphabetical places.
+`3/13`, characters, 36 bytes: row number = character number, 0x14 alphabetical places. People get their model from scripts: command 0x32 has the model in argument 1 and the character in argument 16 (0 = none). Model files with the numbers 2 to 190 are maps.

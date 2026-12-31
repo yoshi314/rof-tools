@@ -57,14 +57,32 @@ again to continue: files that are already there are kept. Empty placeholders are
 
 ### Which file is what?
 
-Each `--extract` also writes `files.csv` into the output folder. It has one line for every extracted file in that folder: path, kind, size and the
-scripts that can read it. Open it in a spreadsheet, or search it, for example `grep ,model, out/all/files.csv`. For files without a listing:
+Each `--extract` also writes `files.csv` into the output folder. It has one line for every extracted file in that folder: path, kind, size, the
+scripts that can read it, and a name for models (see below). Open it in a spreadsheet, or search it, for example `grep ,model, out/all/files.csv`. For files without a listing:
 
 ```sh
 python3 rof_pack.py --identify out/scripts
 ```
 
 `--identify` takes files and folders and prints the same information. It looks at the contents, so most files can also be moved or renamed.
+
+### Whom does a model show?
+
+`rof_tables.py` writes `models.csv`, a list of the model files with the names of the characters and enemies. With `--names`, the pack script puts these names
+into `files.csv`, and also behind the files that `--find` and `--identify` print:
+
+```sh
+python3 rof_tables.py 0000.bin out/names
+python3 rof_pack.py 0000.bin 22005 --unpack --extract out/22005 --names out/names/models.csv
+python3 rof_pack.py --identify out/22005 --names out/names/models.csv
+```
+
+Then for example `grep "Assault Wolf" out/22005/files.csv` finds the model. To add names to files that you already have, run the same `--extract DIR` command without an entry number again with
+`--names`; nothing is extracted twice. The files keep their names, because the other scripts find them by the id in the name.
+
+- One model can have several names: 5071 is used by all kinds of R-Commando. `part of` marks weapons, armour and other loose parts of an enemy.
+- Enemies come from the tables; people and heroes come from the scripts that put them on a map or in a scene.
+- Models without a name are mostly maps, things and pieces of people (hair, clothes). A few characters are missing too, because no script gives their number.
 
 The largest kinds, in GB without and with the high-resolution versions: models 10 and 107, text 6 and 11 (it includes the fonts),
 textures 1.5 and 7, sounds 2 and 3.
@@ -194,10 +212,11 @@ For items there is more: prices, stats and recipes. This command reads `0000.bin
 python3 rof_tables.py 0000.bin out/tables
 ```
 
-It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names of the models) and all tables as plain numbers in the
+It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names by character number), `models.csv` (names by model file) and all tables as plain numbers in the
 folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, the difficulty, see below).
 The level is computed with the formula of the program. Negative damage belongs to medicine and probably heals. `enemies.csv` also has other
-targets, such as drums and switches. The model number is that of the model files: 5301 is `000014b5`, and the file has `000114b5`.
+targets, such as drums and switches. `character` is the number in `characters.csv`,
+not a model file. `model` is the model of the body: 5067 is `000013cb`, and the file has `000113cb`.
 `enemy_parts.csv` has the hardness, the resistances and the drops of each body and part. `x` values multiply the damage: 3 is weak, 0.5 is resistant, below 0 probably heals.
 `enemy_attacks.csv` has the attacks with their kind, damage and status effects. The last three columns are used by the enemies when they choose (see "What enemies do" below): `area radius` is the area in which they
 count other targets, `spares no friends` marks attacks that also count other enemies and the attacker itself as hit, and beyond `range` x `weak choice beyond range x` the attack counts only a tenth.

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Write the game's tables (items, recipes, enemies, battles, characters and raw numbers) from entry 20 of 0000.bin as .csv files.
+"""Write the game's tables (items, recipes, enemies, battles, characters and raw numbers) from entry 20 of 0000.bin as .csv files,
+and models.csv: which character or enemy each model file shows (rof_pack.py --names reads it).
 
 usage: rof_tables.py 0000.bin OUTDIR [--lang en]
 """
-import argparse, collections, csv, os, struct, sys
+import argparse, collections, csv, multiprocessing, os, struct, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rof_pack as P
+import rof_script
 import rof_text
 
 ENTRY, NAMES = 20, 0xE
@@ -96,6 +98,46 @@ def items(T, M):
     return I, C
 
 
+def model_of(health, sets, r):
+    """The model number of the body of a row of 3/21. The file has this number + 0x10000."""
+    s = sets.get(u32(r, 0x10)); h = health.get(u32(s, 4)) if s else None; return u32(h, 4) if h else 0
+
+
+CREATE, MODEL, WHO = 0x32, 1, 16                    # the script command that makes a model, and its arguments: model number, character
+
+
+def created(job):
+    """{(model number, character)} of every model that the scripts of one entry make"""
+    found = set()
+    def save(path, typ, head, e):
+        if head[:4] != b'SNC-': return
+        try: steps = rof_script.Script(unpack(e)).steps
+        except rof_script.ScriptError: return
+        for x in steps:
+            if x.op == CREATE and len(x.args) > WHO and x.args[MODEL].kind in 'ne' and x.args[WHO].kind == 'n' and x.args[MODEL].value and x.args[WHO].value: found.add((int(x.args[MODEL].value), int(x.args[WHO].value)))
+    try:
+        for _, e in P.parts(P.map_file(job[1])[job[2]:job[2] + job[3]]): P.search(e, None, '', [], save)
+    except (ValueError, struct.error): pass                        # damaged; rof_pack.py reports it
+    return found
+
+
+def models(T, M, archive):
+    """[model number, name of the file's id, names, what it is]. Enemies come from the tables, people from the scripts."""
+    health, sets, parts = by(T, 3, 26), by(T, 3, 24), by(T, 3, 31); whole, piece = collections.defaultdict(dict), collections.defaultdict(dict)
+    def add(D, m, who):
+        name = M.get(who + CHARACTER, '').removeprefix('! ')
+        if m and name and name != 'Unused': D[m][name] = 1
+    for r in rows(T[3, 21]):
+        add(whole, model_of(health, sets, r), u32(r, 8))
+        for q in range(0x48, 0x68, 4):
+            p = parts.get(u32(r, q)); h = health.get(u32(p, 8)) if p else None
+            if h: add(piece, u32(h, 4), u32(r, 8))
+    with multiprocessing.Pool(min(4, os.cpu_count() or 1), P.quiet) as pool:
+        for found in pool.imap(created, P.all_entries(archive, True)[0], 8):
+            for m, who in sorted(found): add(whole, m, who)
+    return [[m, '%08x' % (m + 0x10000), ' / '.join(D[m]), what] for m in sorted(whole.keys() | piece.keys()) for D, what in ((whole, 'body'), (piece, 'part')) if m in D]
+
+
 def enemies(T, M):
     """Everything that can stand in a fight, with the health of its body and parts, before the factor of table 3/16."""
     sets, health, parts = by(T, 3, 24), by(T, 3, 26), by(T, 3, 31); E = []; hp = lambda n: i32(health[n], 0xC) if n in health else ''
@@ -105,7 +147,7 @@ def enemies(T, M):
         b = hp(u32(sets[u32(r, 0x10)], 4)) if u32(r, 0x10) in sets else ''
         p = [hp(u32(parts[u32(r, q)], 8)) if u32(r, q) in parts else '' for q in range(0x48, 0x68, 4)]
         a = sum(x for x in [b] + p if x != ''); s = sets.get(u32(r, 0x10))
-        E.append([u32(r, 0), M.get(m + CHARACTER, ''), u32(r, 0x80) or '', m, max(1, int((a / 3) ** .5)), a, b, *p, *([round(f32(s, 0x40), 3), round(f32(s, 0x4C), 3), 'no' if s[0x2A] else 'yes'] if s else [''] * 3)])   # the program computes the level like this
+        E.append([u32(r, 0), M.get(m + CHARACTER, ''), u32(r, 0x80) or '', m, model_of(health, sets, r) or '', max(1, int((a / 3) ** .5)), a, b, *p, *([round(f32(s, 0x40), 3), round(f32(s, 0x4C), 3), 'no' if s[0x2A] else 'yes'] if s else [''] * 3)])   # the program computes the level like this
     return E
 
 
@@ -181,12 +223,13 @@ def battles(T, M):
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('archive'); p.add_argument('out'); p.add_argument('--lang', choices=LANGS, default='en')
-    a = p.parse_args(); T, M = load(a.archive, a.lang); I, C = items(T, M); E = enemies(T, M); P, A = fights(T, M); B, F = battles(T, M); H = [(i, M[i + CHARACTER]) for i in by(T, 3, 13) if i + CHARACTER in M]; d = os.path.join(a.out, 'raw'); os.makedirs(d)
+    a = p.parse_args(); T, M = load(a.archive, a.lang); I, C = items(T, M); E = enemies(T, M); N = models(T, M, a.archive); P, A = fights(T, M); B, F = battles(T, M); H = [(i, M[i + CHARACTER]) for i in by(T, 3, 13) if i + CHARACTER in M]; d = os.path.join(a.out, 'raw'); os.makedirs(d)
     write(os.path.join(a.out, 'items.csv'), ['id', 'name', 'price', 'most you can carry', 'weight', 'bullets', 'charge speed', 'charge acceleration', 'time between shots', 'spread', 'damage', 'random extra damage', 'knockdown %', 'HP break',
           'physical damage x', 'fire damage x', 'ice damage x', 'electric damage x', 'poison damage x', 'experience x', 'item drops x', 'smackdown x', 'knockback x', 'bonus shot x', 'kind', 'for soft targets', 'hit', 'description'], I)
     write(os.path.join(a.out, 'recipes.csv'), ['id', 'name', 'makes', 'cost'] + [x for k in range(1, 7) for x in ('ingredient %d' % k, 'number %d' % k)], C)
-    write(os.path.join(a.out, 'enemies.csv'), ['number', 'name', 'number in the enemy record', 'model', 'level', 'all health', 'body'] + ['part %d' % k for k in range(1, 9)] + ['knockdown x', 'full scratch x', 'stun by a hit on the body'], E)
-    write(os.path.join(a.out, 'characters.csv'), ['model', 'name'], H)
+    write(os.path.join(a.out, 'enemies.csv'), ['number', 'name', 'number in the enemy record', 'character', 'model', 'level', 'all health', 'body'] + ['part %d' % k for k in range(1, 9)] + ['knockdown x', 'full scratch x', 'stun by a hit on the body'], E)
+    write(os.path.join(a.out, 'characters.csv'), ['character', 'name'], H)
+    write(os.path.join(a.out, 'models.csv'), ['model', 'id', 'name', 'what'], N)
     bonus = lambda i: M.get(i + BONUS, i) if i else ''
     write(os.path.join(a.out, 'charge_levels.csv'), ['level', 'experience for this weapon level', 'handgun HP break x', 'machine gun damage x', 'thrown item knockdown x']
           + ['%s %s' % (h, w) for h in ('Zephyr', 'Leanne', 'Vashyron') for w in ('handgun', 'machine gun', 'thrown item')],
@@ -205,7 +248,7 @@ def main():
         R = rows(b) if (k, i) not in TEXTS else None
         if R: raw(os.path.join(d, '%d_%02d.csv' % (k, i)), R); n += 1
         else: other.append('%d_%02d' % (k, i))
-    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d battles, %d characters and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(B), len(H), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
+    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d battles, %d characters, %d models with a name and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(B), len(H), len({r[0] for r in N}), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
 
 
 if __name__ == '__main__':
