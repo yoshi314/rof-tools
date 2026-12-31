@@ -11,6 +11,9 @@ usage: rof_faa.py FILE.faa...                 summary
                                               Blend shapes (faces, oil...) become shape keys, moved by the
                                               animation if it has tracks for them
        rof_faa.py --model M.fsa --glb OUT.glb the model and its shapes without an animation
+       rof_faa.py [FILE.faa...] --wear ITEM,ITEM... --archive 0000.bin --glb OUT.glb
+                                              a hero in these clothes instead of --model, read from the archive.
+                                              ITEM: numbers from clothes.csv (rof_tables.py writes it)
        ... --voice V.bin... [--table ENTRY20.bin]
                                               also add an animation that speaks the voice file V (see
                                               rof_voice.py); the table adds the line's expression
@@ -372,9 +375,9 @@ def add_model(G, F, also=(), parent=None, known=None):
     if known is not None and not again: known[id(F)] = made, tris
     B.tris = tris; B.shapes = [x[1] for v in shapes.values() for x in v]; return B
 
-def write_glb(F, anims, out, also=(), fps=60., voices=()):
-    """anims: [(name, Faa)]. Returns statistics."""
-    G = Glb(); body = add_model(G, F, also); info = add_animations(G, F, body, anims, fps, voices)
+def write_glb(F, anims, out, also=(), fps=60., voices=(), put=None):
+    """anims: [(name, Faa)]; put: used instead of add_model. Returns statistics."""
+    G = Glb(); body = (put or add_model)(G, F, also); info = add_animations(G, F, body, anims, fps, voices)
     G.save(out)
     return body.tris, body.missing, info, body.shapes
 
@@ -436,10 +439,13 @@ def main():
     p.add_argument('files', nargs='*'); p.add_argument('--tracks', action='store_true')
     p.add_argument('--model'); p.add_argument('--glb'); p.add_argument('--also', nargs='+', default=[]); p.add_argument('--fps', type=float, default=60.)
     p.add_argument('--voice', nargs='+', default=[]); p.add_argument('--table')
+    p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--archive')
     a = p.parse_args()
-    if bool(a.model) != bool(a.glb): p.error('--model and --glb go together')
+    if a.model and a.wear: p.error('--model or --wear, not both: --wear chooses the model')
+    if bool(a.wear) != bool(a.archive): p.error('--wear and --archive go together')
+    if bool(a.model or a.wear) != bool(a.glb): p.error('--model or --wear, and --glb go together')
     if not a.files and not a.glb: p.error('no files given')
-    if a.voice and not a.glb: p.error('--voice needs --model and --glb')
+    if a.voice and not a.glb: p.error('--voice needs --glb')
     if a.table and not a.voice: p.error('--table needs --voice')
     if not a.fps > 0: p.error('--fps must be above 0')
     def read(n, kind):
@@ -448,13 +454,20 @@ def main():
         except (FaaError, FsaError) as e: raise FaaError('%s: %s' % (n, e))
     A = [(os.path.splitext(os.path.basename(n))[0], read(n, Faa)) for n in a.files]
     if a.glb:
-        F = read(a.model, Fsa); also = [read(n, Fsa) for n in a.also]
         if os.path.exists(a.glb): raise FaaError('%s already exists' % a.glb)
+        also = [read(n, Fsa) for n in a.also]; put = None
+        if a.wear:
+            import functools, rof_wear
+            worn = list(rof_wear.fetch(a.archive, rof_wear.parse(a.wear)).values())
+            if len(worn) != 1: raise FaaError('--wear needs the clothes of one hero, these are for %d' % len(worn))
+            d = worn[0]; F = Fsa(d.model); also = [Fsa(b) for b in d.textures] + also; put = functools.partial(rof_wear.add_model, things=[(n, Fsa(b)) for n, b in d.things], costume=d.outfit == 2)
+            print('%s in the %s outfit: %s' % (rof_wear.HEROES[d.hero], rof_wear.OUTFITS[d.outfit], ', '.join(d.names)))
+        else: F = read(a.model, Fsa)
         table = None
         if a.table:
             with open(a.table, 'rb') as f: table = f.read()
         voices = [(os.path.splitext(os.path.basename(n))[0], rof_voice.read(n, table)) for n in a.voice]
-        s = io.BytesIO(); tris, missing, info, shapes = write_glb(F, A, s, also, a.fps, voices)
+        s = io.BytesIO(); tris, missing, info, shapes = write_glb(F, A, s, also, a.fps, voices, put)
         with open(a.glb, 'xb') as f: f.write(s.getvalue())             # never overwrites
         print('%s: %d triangles' % (a.glb, tris))
         if shapes: print('  %d shapes: %s' % (len(shapes), ', '.join(shapes)))
@@ -479,5 +492,5 @@ def main():
 
 if __name__ == '__main__':
     try: main()
-    except (FaaError, FsaError, rof_voice.VoiceError, OSError) as e: sys.exit('rof_faa: %s' % e)
+    except (FaaError, FsaError, rof_voice.VoiceError, OSError, ValueError) as e: sys.exit('rof_faa: %s' % e)
     except BrokenPipeError: sys.stderr.close()

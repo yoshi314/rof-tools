@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import numpy as np
-import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_tables, rof_text, rof_voice
+import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_tables, rof_text, rof_voice, rof_wear
 
 ID = re.compile(r'_([0-9a-f]{4})([0-9a-f]{4})\.bin$')
 FOLDER = re.compile(r'\d+_[0-9a-f]{8}_([0-9a-f]{4})([0-9a-f]{4})$')
@@ -28,6 +28,7 @@ DIFFER = .25                                                            # share 
 HEROES = (range(500, 600), range(1000, 1100), range(1500, 1600))        # numbers of the heroes' models and movements
 ERRORS = (rof_faa.FaaError, rof_fsa.FsaError, rof_audio.AudioError, OSError, struct.error, ValueError, IndexError, KeyError, rof_scene.SceneError, rof_script.ScriptError, rof_voice.VoiceError)
 PART = re.compile(r'(?:^|/)part(\d+)(?:\.bin|/)')
+ITEMS = re.compile(r'\d{1,5}(_\d{1,5}){0,39}')                         # the same for cutscenes: item numbers
 WEAR = re.compile(r'(?:\d\d){10}')                                      # chosen clothes, two digits each: four garments of the outfit, then rof_tables.SHARED
 
 
@@ -52,6 +53,7 @@ class Library:
         self.items, self.sets = [], collections.defaultdict(list)       # sets: (entry, number) -> [animation]
         self.motions = []                                              # [(path, motion, number, size)]
         self.clothes = collections.defaultdict(list)                   # entry -> [texture file]
+        self.cast = {}                                                 # (script id, number of the scene) -> heroes in it
         self.garments = {}                                             # (entry, number of the file in it) -> file with clothes or glasses
         self.sprites = {}                                              # folder -> file that tells where small pictures lie
         self.scripts = {}                                              # id -> file
@@ -147,6 +149,7 @@ class Library:
                 for n, s in enumerate(found, 1):
                     models = [int(x[6:], 16) for w in s.objects() if (x := s.names.get(w, '')).startswith('model ')]
                     people = dict.fromkeys(who[m & 0xFFFF] for m in models if m >> 16 == 0 and m in who)
+                    self.cast[script, n] = {h for h, m in enumerate(rof_tables.HERO_MODELS) if m[0] in models}
                     out.append((script, n, maps.get(script) or 'map %d' % script, s.length / 60, ', '.join(people)))
                     for x in s.lines:
                         name = s.names.get((x.args[1].kind, x.args[1].value), '')
@@ -221,7 +224,7 @@ class Library:
         return files, rof_tables.clothes(T, M, files)
 
     def outfits(self, archive):
-        """[{name, outfits: [{name, models: [place in the list or -1, the same in high resolution], slots: [[kind, position in the code, may be left out, [[number, name]]]]}]}]"""
+        """[{name, outfits: [{name, models: [place in the list or -1, the same in high resolution], slots: [[kind, position in the code, may be left out, [[number, name, item]]]]}]}]"""
         items, out = self.wardrobe(archive)[1], []
         for hero, models in enumerate(rof_tables.HERO_MODELS):
             sets = []
@@ -229,7 +232,7 @@ class Library:
                 places = [next((n for n, i in enumerate(self.items) if i.kind == 'model' and i.number == number and any(e in range(52 + large, 61 + large) for e in i.entries)), -1) for large in (0, LARGE)]
                 own = ['costume'] if outfit == 2 else rof_tables.GARMENTS[hero % 2, outfit]
                 slots = [(k, p, outfit) for p, k in enumerate(own)] + [(k, p + 4, None) for p, (k, _) in enumerate(rof_tables.SHARED) if outfit < 2]
-                slots = [[k, p, k in ('glasses', 'headwear'), [[x[5], x[1]] for x in items if x[2] == hero and x[3] == o and x[4] == k]] for k, p, o in slots]
+                slots = [[k, p, k in ('glasses', 'headwear'), [[x[5], x[1], x[0]] for x in items if x[2] == hero and x[3] == o and x[4] == k]] for k, p, o in slots]
                 sets.append({'name': rof_tables.OUTFITS[outfit], 'models': places, 'slots': [x for x in slots if x[3]]})
             out.append({'name': rof_tables.HEROES[hero], 'outfits': sets})
         return out
@@ -239,43 +242,44 @@ class Library:
         hero, outfit = next(((h, o) for h, m in enumerate(rof_tables.HERO_MODELS) for o, n in enumerate(m) if n == item.number), (None, None))
         if hero is None:
             raise ValueError('this model cannot change clothes')
-        files, entry = self.wardrobe(archive)[0], COSTUMES + (LARGE if min(item.entries) >= LARGE else 0)
-        code = [int(wear[i:i + 2]) for i in range(0, 20, 2)]
-        def pick(k, n):
-            have = files.get((hero, k), ())
-            if not have:
-                return None
-            part = have[n - 1 if 0 < n <= len(have) else 0]                # the game does the same with a number that is too high
-            if (entry, part) not in self.garments:
-                raise ValueError(f'The clothes are not in these folders. Extract entry {entry}, then start the viewer again')
-            return self.garments[entry, part]
-        if outfit == 2:
-            return [pick(0x5C, code[0])], []
-        first = (0x2C, 0x44)[outfit]
-        lists = [(first + 4 * i, code[i]) for i in range(4)] + [(first + 16, code[9]), (first + 20, 1), (0x1C, 1)] + [(k, code[4 + i]) for i, (_, k) in enumerate(rof_tables.SHARED[:3])]
-        things = [(node, pick(k, code[p])) for node, k, p in (('REGION_03', 0x14, 7), ('REGION_04', 0x18, 8)) if code[p]]      # the names are from the program (0x141a08788)
-        return [p for p in (pick(k, n) for k, n in lists) if p], [x for x in things if x[1]]
+        entry = COSTUMES + (LARGE if min(item.entries) >= LARGE else 0)
+        parts, things = rof_wear.pieces(self.wardrobe(archive)[0], hero, outfit, [int(wear[i:i + 2]) for i in range(0, 20, 2)])
+        if any((entry, p) not in self.garments for p in (*parts, *(p for _, p in things))):
+            raise ValueError(f'The clothes are not in these folders. Extract entry {entry}, then start the viewer again')
+        return [self.garments[entry, p] for p in parts], [(node, self.garments[entry, p]) for node, p in things]
+
+    def scene_clothes(self, n, wear, archive):
+        """The clothes 500_612... as they count for scene n: only its heroes, and not what they wear anyway. '' if that leaves nothing"""
+        heroes = self.cast.get(self.scenes[n][:2], ())
+        return '_'.join(map(str, rof_wear.short(self.wardrobe(archive)[1], rof_wear.parse(wear), heroes))) if wear and heroes else ''
 
     # ---- models ----
-    @functools.lru_cache(4)
-    def model(self, n, wear='', archive=''):
-        """(Fsa, Body, glTF nodes, the .glb, textures that were not found). wear: chosen clothes, see WEAR"""
+    def build(self, n, wear='', archive=''):
+        """(Glb, Fsa, Body) of a model. wear: chosen clothes, see WEAR"""
         item = self.items[n]
         F = read(item.paths[0], rof_fsa.Fsa)
         G = rof_faa.Glb()
         clothes, things = self.worn(item, wear, archive) if wear else ([], [])
-        body = rof_faa.add_model(G, F, self.textures_for(F, item, clothes))
-        if any(item.number == m[2] for m in rof_tables.HERO_MODELS):   # all costumes share a mesh with antlers and fur; the textures are clear where a costume has none
-            for m in G.j.get('materials', ()):
-                if 'baseColorTexture' in m['pbrMetallicRoughness']:
-                    m.setdefault('alphaMode', 'MASK')
-        for node, path in things:                                      # glasses and headwear get nodes after those of the body, so animations still fit
-            at = next((i for i, x in enumerate(body.nodes) if x['name'] == node), None)
-            if at is not None:
-                body.tris += rof_faa.add_model(G, read(path, rof_fsa.Fsa), parent=body.base + at).tris
+        body = rof_wear.add_model(G, F, self.textures_for(F, item, clothes), [(node, read(p, rof_fsa.Fsa)) for node, p in things], any(item.number == m[2] for m in rof_tables.HERO_MODELS))
+        return G, F, body
+
+    @functools.lru_cache(4)
+    def model(self, n, wear='', archive=''):
+        """(Fsa, Body, glTF nodes, the .glb, textures that were not found)"""
+        G, F, body = self.build(n, wear, archive)
         s = io.BytesIO()
         G.save(s)
         return F, body, G.j['nodes'], s.getvalue(), [x for x in body.missing if '@' not in x]
+
+    def save(self, n, m=None, wear='', archive=''):
+        """The .glb to keep, with animation m"""
+        if m is None:
+            return self.model(n, wear, archive)[3] if wear else self.model(n)[3]
+        G, F, body = self.build(n, wear, archive)
+        rof_faa.add_animations(G, F, body, [(os.path.splitext(os.path.basename(self.motions[m][0]))[0], self.animation_file(m))])
+        s = io.BytesIO()
+        G.save(s)
+        return s.getvalue()
 
     @functools.lru_cache(2)
     def clothes_with(self, entry):
@@ -493,43 +497,43 @@ class Studio:
     def __init__(self, library, archive, folder):
         self.library, self.archive, self.folder = library, archive, os.path.abspath(folder)
         self.lock, self.turn = threading.Lock(), threading.Semaphore(2)     # a scene can need 2 GB of memory
-        self.jobs, self.running, self.closed = {}, set(), False        # jobs: (scene, Japanese) -> {start, error}
+        self.jobs, self.running, self.closed = {}, set(), False        # jobs: (scene, Japanese, clothes) -> {start, error}
 
-    def base(self, n, japanese):
-        """The files of a scene without their extension. rof_scene.py --all uses the same names."""
+    def base(self, n, japanese, wear):
+        """The files of a scene without their extension. rof_scene.py --all uses the same names. wear: from Library.scene_clothes"""
         script, number = self.library.scenes[n][:2]
-        return os.path.join(self.folder, *(['ja'] if japanese else []), '%08x_scene%02d' % (script, number))
+        return os.path.join(self.folder, *(['ja'] if japanese else []), *(['wear_' + wear] if wear else []), '%08x_scene%02d' % (script, number))
 
-    def files(self, n, japanese):
+    def files(self, n, japanese, wear=''):
         """[.glb, .wav, subtitles in each language], None for those that do not exist"""
-        b = self.base(n, japanese)
+        b = self.base(n, japanese, wear)
         srt = [b + '.%s.srt' % l for l in LANGS]
         if not any(map(os.path.isfile, srt)):
             srt = [b + '.srt' if l == 'en' else '' for l in LANGS]     # written with one language only
         return [f if os.path.isfile(f) else None for f in (b + '.glb', b + '.wav', *srt)]
 
-    def status(self, n, japanese):
+    def status(self, n, japanese, wear=''):
         """Start the conversion if it is needed, and tell how far it is"""
-        f = self.files(n, japanese)
+        key, f = (n, japanese, wear), self.files(n, japanese, wear)
         with self.lock:
-            job = self.jobs.get((n, japanese))
+            job = self.jobs.get(key)
             if job and job['error']:
-                del self.jobs[n, japanese]                             # the next click tries again
+                del self.jobs[key]                                     # the next click tries again
                 raise ValueError(job['error'])
             if f[0] and not job:
                 return {'ready': True, 'sound': bool(f[1]), 'languages': [l for l, x in zip(LANGS, f[2:]) if x]}
             if not job:
                 if not os.path.isfile(self.archive):
                     raise ValueError(f'the archive {self.archive} is not there. Start the viewer with --archive')
-                job = self.jobs[n, japanese] = {'start': None, 'error': ''}
-                threading.Thread(target=self.work, args=(n, japanese, job), daemon=True).start()
+                job = self.jobs[key] = {'start': None, 'error': ''}
+                threading.Thread(target=self.work, args=(*key, job), daemon=True).start()
             return {'ready': False, 'seconds': None if job['start'] is None else round(time.monotonic() - job['start'])}
 
-    def work(self, n, japanese, job):
+    def work(self, n, japanese, wear, job):
         tmp = child = None
         try:
             with self.turn:
-                b = self.base(n, japanese)
+                b = self.base(n, japanese, wear)
                 os.makedirs(os.path.dirname(b), exist_ok=True)
                 tmp = tempfile.mkdtemp(prefix='unfinished_', dir=os.path.dirname(b))
                 script, number = self.library.scenes[n][:2]
@@ -538,7 +542,7 @@ class Studio:
                         return
                     job['start'] = time.monotonic()
                     child = subprocess.Popen([sys.executable, rof_scene.__file__, self.library.scripts[script], '--scene', str(number), '--glb', os.path.join(tmp, os.path.basename(b) + '.glb'),
-                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS],
+                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS, *(['--wear', wear] if wear else [])],
                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
                     self.running.add(child)
                 text = child.communicate()[0].decode('utf-8', 'replace').strip()
@@ -547,7 +551,7 @@ class Studio:
                 for f in sorted(os.listdir(tmp), key=lambda f: f.endswith('.glb')):    # the .glb last: it shows that the scene is complete
                     os.replace(os.path.join(tmp, f), os.path.join(os.path.dirname(b), f))
             with self.lock:
-                del self.jobs[n, japanese]
+                del self.jobs[n, japanese, wear]
         except (OSError, ValueError) as x:
             job['error'] = str(x)
         finally:
@@ -617,21 +621,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def api(self, part, wear):
         L = self.server.library
         what, *numbers = part
-        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
+        shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
         if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
             return self.answer(404, 'text/plain', b'not found')
-        if wear and not (what in ('model', 'info', 'pictures', 'picture') and WEAR.fullmatch(wear)):
+        if wear and not (what in ('model', 'info', 'pictures', 'picture', 'save') and WEAR.fullmatch(wear) or what in ('scene', 'film') and ITEMS.fullmatch(wear)):
             return self.answer(404, 'text/plain', b'not found')
         numbers = [int(x) for x in numbers]
         more = (wear, self.server.studio.archive) if wear else ()
         if what in ('scenes', 'scene', 'film'):
-            return self.scene(what, *numbers)
+            return self.scene(wear, what, *numbers)
         fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'icon': ('picture',), 'icons': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
         if numbers and not (numbers[0] < len(L.items) and L.items[numbers[0]].kind in fits):
             return self.answer(404, 'text/plain', b'not found')
         if what == 'voice' and not (numbers[1] < len(L.items) and L.items[numbers[1]].kind == 'model'):
             return self.answer(404, 'text/plain', b'not found')
-        if what == 'animation' and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
+        if what in ('animation', 'save') and len(numbers) > 1 and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
             return self.answer(404, 'text/plain', b'not found')
         if what == 'list':
             return self.answer(200, 'application/json', json.dumps(L.listing(), separators=(',', ':')).encode())
@@ -651,6 +655,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 kind, data = 'application/json', json.dumps(L.outfits(self.server.studio.archive)).encode()
             elif what == 'model':
                 kind, data = 'model/gltf-binary', L.model(*numbers, *more)[3]
+            elif what == 'save':
+                kind, data = 'model/gltf-binary', L.save(numbers[0], *(numbers[1:] or [None]), *more)
             elif what == 'info':
                 kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers, *more)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers, *more)[1].tris}).encode()
             elif what == 'animations':
@@ -665,16 +671,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(200, 'audio/wav', data, {'X-Channels': str(channels)})
         self.answer(200, kind, data)
 
-    def scene(self, what, n=0, japanese=0, file=0):
+    def scene(self, wear, what, n=0, japanese=0, file=0):
         L, studio = self.server.library, self.server.studio
         L.scenes_read.wait()
         if what == 'scenes':
             return self.answer(200, 'application/json', json.dumps({'scenes': L.scenes, 'scripts': len(L.scripts)}).encode())
         if n >= len(L.scenes) or japanese > 1 or file > 1 + len(LANGS):
             return self.answer(404, 'text/plain', b'not found')
+        wear = L.scene_clothes(n, wear, studio.archive)
         if what == 'scene':
-            return self.answer(200, 'application/json', json.dumps(studio.status(n, japanese)).encode())
-        path = studio.files(n, japanese)[file]
+            return self.answer(200, 'application/json', json.dumps({**studio.status(n, japanese, wear), 'dressed': bool(wear)}).encode())
+        path = studio.files(n, japanese, wear)[file]
         if not path:
             return self.answer(404, 'text/plain', b'not found')
         with open(path, 'rb') as f:                                    # .glb: file 0, .wav: 1, then the subtitles in the order of LANGS

@@ -31,6 +31,7 @@ The scripts only read the archive. They never change it, never run the game, and
 | `rof_physics.py` | Reads physics bodies and joints (ragdolls) | physics `.bin` + model `.bin` | text or `.obj` |
 | `rof_script.py` | Shows the scripts that run events, cutscenes and maps | script `.bin` | text |
 | `rof_scene.py` | Exports a cutscene with its map, cameras, models, animations, speech, sound effects, music and subtitles | script `.bin` + `0000.bin` | text, or `.glb` (Blender) + `.wav` + `.srt` |
+| `rof_wear.py` | Finds the clothes of the heroes and puts them on. `rof_scene.py`, `rof_faa.py` and the viewer use it; it does nothing by itself | | |
 | `rof_mix.py` | Places and mixes the sound of a cutscene. `rof_scene.py` uses it; it does nothing by itself | | |
 | `rof_cloth.py` | Moves cloth and hair by the game's physics. `rof_scene.py` uses it; by itself it lists what is simulated in a model | model `.bin` | text |
 | `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages | text `.bin` | text or `.csv` |
@@ -123,8 +124,10 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
   their bones fit: the lengths of the bones agree. Numbers are all the game files say about a movement.
 - Four-channel music has two recordings; the buttons switch between them.
 - "Clothes" appears beside the models of Zephyr, Leanne and Vashyron: choose an outfit (jacket, T-shirt or costume) and an item for each kind of garment, with the names from the game,
-  also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices";
-  cutscenes do not use it. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
+  also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices",
+  and everything in "Scenes" ("chosen clothes" below a scene turns it off). Each new outfit means a new conversion of the scene, which stays in a folder `wear_...` in the folder of the scenes (often
+  20 to 100 MB for a scene); delete these folders when you like. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
+- "Save as .glb" saves the model that you see, with its clothes and the chosen animation, for Blender and other programs.
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
   the models: choose a model and click "Textures". Click a picture to see it in full size, and "save" to get it as PNG. Relief maps (normal maps) come last.
   Five pages hold many small pictures; "outline the single pictures" shows where each one lies.
@@ -232,6 +235,12 @@ belong to the model in `..._00004e25`. This was right in 98 of 107 tests. The sc
 
 ```sh
 python3 rof_faa.py out/10404/0016_20000000_ffff4e25/*.bin --model out/10404/0004_20000000_00004e25/0000_00240000_00014e25.bin --glb out/character.glb
+```
+
+A hero in clothes of your choice, with item numbers from `clothes.csv`; the model and the clothes are read from the archive. You can add animations and voices as above:
+
+```sh
+python3 rof_faa.py --wear 577,635 --archive 0000.bin --glb out/zephyr.glb
 ```
 
 Open the result in Blender with File > Import > glTF 2.0. Mouth shapes and expressions should appear as shape keys.
@@ -493,7 +502,16 @@ again to go on: scenes whose `.glb` is there are skipped, so use a new folder fo
 end of the output lists what is missing. `--jobs 2` works on fewer scenes at the same time and needs less memory (default: half of the processor's
 threads, at most 6). If the program is killed, a folder `unfinished_...` can stay; delete it.
 
-To use another model, for example a hero in other clothes, extract it and add `--use ID=FILE`, with the model id that the
+To give the heroes other clothes, add `--wear` with item numbers from `clothes.csv`, which `rof_tables.py` writes:
+
+```sh
+python3 rof_scene.py out/10028/0000_80000000_00000015.bin --scene 3 --glb out/scene3_dressed.glb --models 0000.bin --wear 577,635,865
+```
+
+An item belongs to one hero and one outfit (jacket, T-shirt or costume), so the numbers decide which outfit each hero wears; what you leave out is the first item of its kind, without glasses and headwear.
+It also works with `--all`. Some scenes use special models of the heroes, such as Leanne in her pig shirt; these keep their clothes.
+
+To use any other model, extract it and add `--use ID=FILE`, with the model id that the
 listing shows: `--use 000001f8=other.bin`. It must have the same bone names. In file names, a model's id is 10000 (hexadecimal) higher:
 model `000001f8` is the file `..._000101f8.bin`.
 

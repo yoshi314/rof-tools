@@ -5,7 +5,7 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
        rof_scene.py SCRIPT --scene N             list the cameras and objects of scene number N
        rof_scene.py SCRIPT --scene N --glb OUT.glb --models 0000.bin [--speech en|ja|none] [--map ID|none] [--hour 12]
                                                      [--no-effects] [--no-music] [--no-physics] [--tracks] [--subtitles LANG...|none]
-                                                     [--use ID=MODEL.fsa]... [--fps 60]
+                                                     [--wear ITEM,ITEM...] [--use ID=MODEL.fsa]... [--fps 60]
                                                  write the scene with its models and animations, which are read from the
                                                  archive (Blender: File > Import > glTF). Without --models: paths only.
                                                  Speech moves the mouths (default: en). OUT.wav gets all sound: speech, effects,
@@ -18,6 +18,8 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
                                                  --map: the map around the scene. Its id is taken from the name of the script file;
                                                  none leaves it out. --hour: time of day, which moves some lights of the map
                                                  and chooses its day or night music
+                                                 --wear: the clothes of the heroes, as item numbers from clothes.csv (rof_tables.py writes it).
+                                                 The numbers tell which hero wears them and in which outfit
                                                  --use: take this unpacked model file for the model with this id
        rof_scene.py SCRIPT... --all DIR --models 0000.bin [the options above] [--jobs N]
        rof_scene.py --all DIR --models 0000.bin  write every scene of these scripts, or without SCRIPT of the whole archive, to DIR as
@@ -30,10 +32,12 @@ found are arrows that point along their own z axis; the lines are the paths. Nee
 import argparse, collections, concurrent.futures, errno, io, itertools, math, multiprocessing, os, re, shutil, signal, struct, sys, tempfile
 sys.dont_write_bytecode = True
 import numpy as np
-import rof_audio, rof_cloth, rof_mix, rof_text, rof_voice
+import rof_audio, rof_cloth, rof_mix, rof_text, rof_voice, rof_wear
 from rof_script import Script, ScriptError, COMMANDS
 from rof_faa import Faa, FaaError, Glb, MIRROR, _rotations, _trs, add_model, local_matrices, usable
 from rof_fsa import Fsa, FsaError, materials, textures
+from rof_tables import OUTFITS
+from rof_wear import add_model as dress
 
 class SceneError(Exception): pass
 
@@ -114,7 +118,7 @@ class Scene:
         self.f = script; s = script.steps; self.id = s[first].args[0].value; self.length = self.number(s[first].args[1]); self.at = s[first].at
         if not 0 <= self.length < 1e6: raise SceneError('scene at step %d: impossible length' % self.at)
         self.frames = int(math.ceil(self.length)) + 1; self.actions = collections.OrderedDict(); self.notes = []
-        self.names, self.place = made; self.actors = {}; self.extra = []; self.known = {}; self.busy = set()
+        self.names, self.place = made; self.actors = {}; self.extra = []; self.dressed = {}; self.known = {}; self.busy = set()
         self.said = [x for x in s[first + 1:last] if x.op == SPEECH]; self.lines = [x for x in self.said if x.args[3].value]; self.subtitles = {}; self.speech = {}; self.sound = []; self.turn = {}; self.nodes = {}
         self.noises = []; self.clips = []; who = None; self.gusts = {}; self.blow = ()
         for x in s[first + 1:last]:
@@ -454,9 +458,9 @@ def add_map(S, files, number, hour):
             M.fixed[nm] = W; M.chains.clear()
     return say
 
-def add_actors(S, archive, use, language='en', number=None, hour=12., home=None, effects=True, music=True, script=None, subtitles=(), physics=True):
+def add_actors(S, archive, use, language='en', number=None, hour=12., home=None, effects=True, music=True, script=None, subtitles=(), physics=True, wear={}):
     """Give the scene its models, its speech, its map (number) and its sound. home: the map whose background sound and music are used.
-    script: the id of the script, which its texts have too. subtitles: their languages. use: {model id: file data}. Returns lines for the user."""
+    script: the id of the script, which its texts have too. subtitles: their languages. use: {model id: file data}; wear: from rof_wear.fetch. Returns lines for the user."""
     import rof_pack
     ids = {w: int(S.names[w][6:], 16) for w in S.objects() if S.names.get(w, '').startswith('model ')}
     plays = {w: [(a, a.step.args[12].value & 0xFFFFFFFF) for a in S.actions[w] if a.op == ANIMATION] for w in ids}; say = []
@@ -465,7 +469,7 @@ def add_actors(S, archive, use, language='en', number=None, hour=12., home=None,
             t = (x[2].args[0].kind, x[2].args[0].value)
             if t not in ids and S.names.get(t, '').startswith('model '): S.notes.append('%s is attached to %s, which does nothing in this scene' % (S.name(w), S.name(t)))
     mixer = rof_mix.Mixer(S, archive, number if home is None else home, hour, effects, music, language != 'none'); sounds, shoes = mixer.needs()
-    files = rof_pack.fetch(archive, set(ids.values()) - set(use), {k for v in plays.values() for _, k in v},
+    files = rof_pack.fetch(archive, set(ids.values()) - set(use) - set(wear), {k for v in plays.values() for _, k in v},
         {x.args[3].value & 0xFFFFFFFF for x in S.lines} if language != 'none' else (), () if number is None else (number,), sounds, shoes, language != 'ja', {script + text_file(l) for l in subtitles} if S.said and script is not None else ())
     if number is not None: say += add_map(S, files, number, hour)
     parsed = {}
@@ -475,10 +479,13 @@ def add_actors(S, archive, use, language='en', number=None, hour=12., home=None,
             except (FsaError, FaaError) as e: parsed[key] = None; say.append('%s %08x cannot be read: %s' % (*key, e))
         return parsed[key]
     for w, m in ids.items():
-        data = use.get(m) or files.get(('model', m))
+        data = use.get(m) or (wear[m].model if m in wear else files.get(('model', m)))
         if data is None: say.append('%s: no model with this id' % S.name(w)); continue
         F = parse(('model', m), Fsa, data)
         if F is None: continue
+        if m in wear and m not in use and id(F) not in S.dressed:
+            d = wear[m]; S.dressed[id(F)] = dict(textures=[Fsa(b) for b in d.textures], things=[(n, Fsa(b)) for n, b in d.things], costume=d.outfit == 2)
+            say.append('%s in the %s outfit: %s' % (S.name(w), OUTFITS[d.outfit], ', '.join(d.names)))
         L = []
         for a, k in plays[w]:
             if ('animation', k) not in files: say.append('%s: no animation %08x' % (S.name(w), k)); continue
@@ -490,7 +497,8 @@ def add_actors(S, archive, use, language='en', number=None, hour=12., home=None,
         for w, A in S.actors.items(): A.chains.clear(); A.physics(S, w)
     need = {}
     for A in {id(A.F): A for A in S.actors.values()}.values():
-        have = textures(A.F)
+        have = dict(textures(A.F))
+        for f in S.dressed.get(id(A.F), {}).get('textures', ()): have.update(textures(f))
         for keys in materials(A.F).values(): need.update((k, 1) for k in keys if k and k not in have)
     S.extra = costumes(archive, set(need)) if need else []
     if language != 'none' and S.lines: say += add_speech(S, archive, files, language)
@@ -644,7 +652,8 @@ def write_glb(S, out, fps=60.):
         for w in cams: camera(S.name(w), *C[w[1]][:3]); line(S.name(w), C[w[1]][0], starts(w))
     def act(i, w, see={}):
         """The model of an object below its node, with all its movement. see: {node name: 1 or 0 per frame}"""
-        A = S.actors[w]; B = add_model(G, A.F, S.extra, i, copies); moved = 0
+        A = S.actors[w]; d = S.dressed.get(id(A.F)); moved = 0
+        B = dress(G, A.F, d['textures'] + S.extra, d['things'], d['costume'], i, copies) if d else add_model(G, A.F, S.extra, i, copies)
         for j, n in enumerate(A.nodes):
             hide = see.get(n['name'])
             if hide is not None and hide.min() == 1: hide = None
@@ -693,7 +702,7 @@ def write_glb(S, out, fps=60.):
     if anim['channels']: J['animations'] = [anim]
     G.save(out); return info, sorted(lost)
 
-ERRORS = (SceneError, ScriptError, rof_cloth.ClothError, rof_voice.VoiceError, rof_audio.AudioError, FaaError, FsaError)
+ERRORS = (SceneError, rof_wear.WearError, ScriptError, rof_cloth.ClothError, rof_voice.VoiceError, rof_audio.AudioError, FaaError, FsaError)
 def script_id(name):
     here = re.fullmatch(r'\d{4}_80000000_([0-9a-f]{8})\.bin', os.path.basename(name)); return int(here[1], 16) if here else None
 
@@ -709,7 +718,7 @@ def export(S, glb, home, a, use, langs):
         if os.path.exists(f): raise SceneError('%s already exists' % f)
     number = None if a.map == 'none' else int(a.map, 16) if a.map else home
     if number is None and a.map is None and a.models: r.append('  the name of the script does not tell its map; --map ID adds it')
-    say = add_actors(S, a.models, use, a.speech, number, a.hour, home if a.map in (None, 'none') else number, not a.no_effects, not a.no_music, home, langs, not a.no_physics) if a.models else []
+    say = add_actors(S, a.models, use, a.speech, number, a.hour, home if a.map in (None, 'none') else number, not a.no_effects, not a.no_music, home, langs, not a.no_physics, a.worn) if a.models else []
     for x in say: r.append('  ' + x)
     s = io.BytesIO(); info, lost = write_glb(S, s, a.fps)
     with open(glb, 'xb') as f: f.write(s.getvalue())         # never overwrites
@@ -799,14 +808,14 @@ def export_all(a, use, langs):
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('files', nargs='*')
-    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
+    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
     if not a.files and not (a.all and a.models): p.error('SCRIPT is missing' + (': only --all with --models works without it' if a.all else ''))
     if a.all and (a.glb or a.scene is not None): p.error('--all writes every scene: leave out --scene and --glb')
     if a.jobs is not None and (a.jobs < 1 or not a.all): p.error('--jobs needs --all and a number from 1')
     a.jobs = a.jobs or max(1, min(6, (os.cpu_count() or 1) // 2))
     if a.glb and a.scene is None: p.error('--glb needs --scene')
     if (a.models or a.use) and not a.glb and not a.all: p.error('--models needs --glb or --all')
-    if a.use and not a.models: p.error('--use needs --models')
+    if (a.use or a.wear) and not a.models: p.error('--use and --wear need --models')
     use = {}
     for x in a.use:
         i, _, f = x.partition('=')
@@ -822,6 +831,8 @@ def main():
     langs = [] if a.subtitles == ['none'] else list(dict.fromkeys(a.subtitles or ['en']))
     if a.map is not None and a.map != 'none' and not re.fullmatch('[0-9a-fA-F]{1,8}', a.map): p.error('--map needs the hexadecimal id of a map, or none')
     if not 0 < a.fps < float('inf'): p.error('--fps must be above 0')
+    a.worn = rof_wear.fetch(a.models, rof_wear.parse(a.wear)) if a.wear else {}
+    if set(a.worn) & set(use): p.error('--use and --wear are for the same hero')
     if a.all: return export_all(a, use, langs)
     for name in a.files:
         with open(name, 'rb') as h: b = h.read()

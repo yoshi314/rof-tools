@@ -446,7 +446,7 @@ Names 1 to 117 (`The Last Line`, `Drum Pixie`...) are another list; what uses it
 `1/4`, clothes: 0x04 four bytes: outfit (0 jacket, 1 T-shirt, 2 costume, 3 all), place in the outfit, type of garment, hero (0 Zephyr, 1 Leanne, 2 Vashyron); 0x08 number, only the lowest byte counts.
 If there is no file with this number, the game takes number 1. Places of outfit 3: 0 hair, 1 right lens, 2 left lens, 3 glasses, 4 headwear, 5 belt.
 
-Each hero has three models, one for each outfit: entries 52, 53, 54 (Zephyr), 55, 56, 57 (Leanne) and 58, 59, 60 (Vashyron). A garment is only a file with other textures for the same mesh.
+Each hero has three models, one for each outfit: entries 52, 53, 54 (Zephyr), 55, 56, 57 (Leanne) and 58, 59, 60 (Vashyron). All scripts of cutscenes ask for the jacket model. A garment is only a file with other textures for the same mesh.
 Which file it is, is in the files with id 7 (for entry 61) and 0x1E (for entry 100061) of entry 20. They start with 0x54 bytes for each hero, with the offsets of lists (0 = none):
 0x14 glasses, 0x18 headwear, 0x1C skin (always used), 0x20 hair, 0x24 right lens, 0x28 left lens, 0x2C to 0x40 jacket outfit, 0x44 to 0x58 T-shirt outfit, 0x5C costumes.
 In both outfits the first four lists are the places 0 to 3, the fifth is the belt and the sixth is always used. A list is a u32 number of files, the largest unpacked size, then the position in the entry

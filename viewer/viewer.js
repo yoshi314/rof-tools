@@ -213,6 +213,19 @@ function wearOf(n) {
   return '?wear=' + code.join('');
 }
 
+// The item numbers of all chosen clothes, for cutscenes: 545_635, or '' if everyone wears the first clothes
+function allWorn() {
+  const out = [];
+  for (const [k, c] of dressed) {
+    if (!c.outfit && !Object.keys(c.items).length) continue;
+    for (const [, position, optional, items] of outfits[k].outfits[c.outfit].slots) {
+      const number = c.items[slotKey(c.outfit, position)] ?? (optional ? 0 : 1), item = items.find(x => x[0] === number);
+      if (item) out.push(item[2]);
+    }
+  }
+  return out.join('_');
+}
+
 function showClothes(n) {
   const h = heroOf(n), grid = $('slots');
   $('clothes').hidden = !h;
@@ -276,6 +289,21 @@ async function dress(n, undo) {
     fail(e);
   }
 }
+$('save-model').addEventListener('click', async () => {
+  const n = shown, m = action && motion !== null ? motion : null, me = busy;
+  if (n === null) return;
+  say('Making the file…');
+  try {
+    const data = await (await get(`save/${n}${m === null ? '' : '/' + m}${wearOf(n)}`)).blob(), a = document.createElement('a');
+    a.href = URL.createObjectURL(data);
+    a.download = `${document.querySelector('h1').textContent.trim().replace(/[^\w-]+/g, '_') || 'model'}.glb`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    if (me === busy) say('');
+  } catch (e) {
+    if (me === busy) fail(e);
+  }
+});
 $('undress').addEventListener('click', () => {
   const h = heroOf(seen);
   if (!h) return;
@@ -399,7 +427,7 @@ $('wire').addEventListener('change', setWireframe);
 let film = null, sceneShown = -1, gridBefore = null;
 
 async function showScene(n) {
-  const me = ++busy, japanese = $('speech').value;
+  const me = ++busy, japanese = $('speech').value, worn = allWorn(), wear = worn && $('dressed').checked ? '?wear=' + worn : '';
   clearModel();
   sceneShown = n;
   $('view').hidden = document.querySelector('aside').hidden = $('sound').hidden = true;
@@ -407,14 +435,14 @@ async function showScene(n) {
   $('about').textContent = '';
   try {
     let state;
-    while (!(state = await (await get(`scene/${n}/${japanese}`)).json()).ready) {
+    while (!(state = await (await get(`scene/${n}/${japanese}${wear}`)).json()).ready) {
       if (me !== busy) return;
-      say(state.seconds === null ? 'Waiting until another scene is converted…' : `Converting the scene… ${state.seconds} s (this happens once and can take a minute or more)`);
+      say(state.seconds === null ? 'Waiting until another scene is converted…' : `Converting the scene${state.dressed ? ' with the chosen clothes' : ''}… ${state.seconds} s (this happens once and can take a minute or more)`);
       await new Promise(r => setTimeout(r, 1000));
       if (me !== busy) return;
     }
     say('Loading the scene…');
-    const file = i => get(`film/${n}/${japanese}/${i}`);
+    const file = i => get(`film/${n}/${japanese}/${i}${wear}`);
     const [data, sound] = await Promise.all([file(0).then(r => r.arrayBuffer()), state.sound ? file(1).then(r => r.blob()) : null]);
     if (me !== busy) return;
     const gltf = await new GLTFLoader().parseAsync(data, '');
@@ -441,13 +469,14 @@ async function showScene(n) {
     const audio = sound ? new Audio(URL.createObjectURL(sound)) : null;
     if (audio) await new Promise(r => { audio.onloadedmetadata = audio.onerror = r; });
     if (me !== busy) { if (audio) URL.revokeObjectURL(audio.src); return; }
-    film = { n, japanese, audio, camera: eye, time: 0, paused: true, length: Math.max(clip?.duration ?? 0, audio?.duration || 0), lines: [] };
+    film = { n, japanese, wear, audio, camera: eye, time: 0, paused: true, length: Math.max(clip?.duration ?? 0, audio?.duration || 0), lines: [] };
     $('time').max = film.length || 1;
     $('language').replaceChildren(new Option('off', ''), ...state.languages.map(l => new Option(l)));
     $('language').value = state.languages.includes(wanted) ? wanted : '';
     $('view').hidden = $('player').hidden = $('film').hidden = $('game-label').hidden = false;
     $('game-label').hidden = !eye;
-    $('textures').hidden = true;
+    $('textures').hidden = $('save-model').hidden = true;
+    $('dressed-label').hidden = !worn;
     $('follow-label').hidden = true;
     $('game').checked = Boolean(eye);
     say('');
@@ -463,8 +492,8 @@ function endFilm() {
   film = null;
   if (gridBefore !== null) $('grid').checked = gridBefore;
   gridBefore = null;
-  $('textures').hidden = false;
-  $('face-label').hidden = true;
+  $('textures').hidden = $('save-model').hidden = false;
+  $('face-label').hidden = $('dressed-label').hidden = true;
   for (const x of document.querySelectorAll('.scene-only')) x.hidden = false;
   $('film').hidden = $('subtitle').hidden = $('game-label').hidden = true;
   $('follow-label').hidden = false;
@@ -524,13 +553,14 @@ async function readSubtitles() {
   const f = film, l = $('language').value;
   f.lines = [];
   if (!l) return;
-  const text = await (await get(`film/${f.n}/${f.japanese}/${2 + LANGUAGES.indexOf(l)}`)).text();
+  const text = await (await get(`film/${f.n}/${f.japanese}/${2 + LANGUAGES.indexOf(l)}${f.wear}`)).text();
   if (f !== film || l !== $('language').value) return;
   const seconds = t => { const [h, m, s] = t.replace(',', '.').split(':').map(Number); return h * 3600 + m * 60 + s; };
   f.lines = text.trim().split(/\n\n+/).filter(Boolean).map(b => { const [, t, ...rows] = b.split('\n'); return [...t.split(' --> ').map(seconds), rows.join('\n')]; });
 }
 $('language').addEventListener('change', () => { wanted = $('language').value; readSubtitles().catch(fail); });
 $('speech').addEventListener('change', () => showScene(sceneShown));
+$('dressed').addEventListener('change', () => showScene(sceneShown));
 $('speed').addEventListener('change', () => { if (film?.audio) film.audio.playbackRate = Number($('speed').value); });
 $('full').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.querySelector('main').requestFullscreen().catch(() => say('The browser does not allow full screen here')));
 $('game').addEventListener('change', () => {          // the free camera starts where the game camera is, and turns around what is in front of it
@@ -593,6 +623,7 @@ async function showVoice(i) {
     $('about').textContent = i.small;
     $('player').hidden = $('film').hidden = $('face-label').hidden = false;
     for (const x of document.querySelectorAll('.scene-only')) x.hidden = true;
+    $('save-model').hidden = true;
     say(note);
     playFilm(true);
   } catch (e) {
