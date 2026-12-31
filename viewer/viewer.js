@@ -427,7 +427,7 @@ $('wire').addEventListener('change', setWireframe);
 let film = null, sceneShown = -1, gridBefore = null;
 
 async function showScene(n) {
-  const me = ++busy, japanese = $('speech').value, worn = allWorn(), wear = worn && $('dressed').checked ? '?wear=' + worn : '';
+  const me = ++busy, japanese = $('speech').value, worn = allWorn(), wear = `?wear=${$('dressed').checked ? worn : ''}&high=${Number($('fine').checked)}`;
   clearModel();
   sceneShown = n;
   $('view').hidden = document.querySelector('aside').hidden = $('sound').hidden = true;
@@ -437,7 +437,7 @@ async function showScene(n) {
     let state;
     while (!(state = await (await get(`scene/${n}/${japanese}${wear}`)).json()).ready) {
       if (me !== busy) return;
-      say(state.seconds === null ? 'Waiting until another scene is converted…' : `Converting the scene${state.dressed ? ' with the chosen clothes' : ''}… ${state.seconds} s (this happens once and can take a minute or more)`);
+      say(state.seconds === null ? 'Waiting until another scene is converted…' : `Converting the scene${{ wear: ' with the chosen clothes', high: ' with the heroes in high resolution' }[state.dressed] ?? ''}… ${state.seconds} s (this happens once and can take a minute or more)`);
       await new Promise(r => setTimeout(r, 1000));
       if (me !== busy) return;
     }
@@ -477,6 +477,7 @@ async function showScene(n) {
     $('game-label').hidden = !eye;
     $('textures').hidden = $('save-model').hidden = true;
     $('dressed-label').hidden = !worn;
+    $('fine-label').hidden = !state.high;
     $('follow-label').hidden = true;
     $('game').checked = Boolean(eye);
     say('');
@@ -493,7 +494,7 @@ function endFilm() {
   if (gridBefore !== null) $('grid').checked = gridBefore;
   gridBefore = null;
   $('textures').hidden = $('save-model').hidden = false;
-  $('face-label').hidden = $('dressed-label').hidden = true;
+  $('face-label').hidden = $('dressed-label').hidden = $('fine-label').hidden = true;
   for (const x of document.querySelectorAll('.scene-only')) x.hidden = false;
   $('film').hidden = $('subtitle').hidden = $('game-label').hidden = true;
   $('follow-label').hidden = false;
@@ -560,7 +561,7 @@ async function readSubtitles() {
 }
 $('language').addEventListener('change', () => { wanted = $('language').value; readSubtitles().catch(fail); });
 $('speech').addEventListener('change', () => showScene(sceneShown));
-$('dressed').addEventListener('change', () => showScene(sceneShown));
+for (const x of ['dressed', 'fine']) $(x).addEventListener('change', () => showScene(sceneShown));
 $('speed').addEventListener('change', () => { if (film?.audio) film.audio.playbackRate = Number($('speed').value); });
 $('full').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.querySelector('main').requestFullscreen().catch(() => say('The browser does not allow full screen here')));
 $('game').addEventListener('change', () => {          // the free camera starts where the game camera is, and turns around what is in front of it

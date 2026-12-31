@@ -2,7 +2,7 @@
 """Decompress tri-Ace SLZ data (modes 0-3) as used by Resonance of Fate (PC).
 
 usage: rof_slz.py INPUT.slz OUTPUT      (OUTPUT must not exist yet)
-Pure Python; uses librofslz.so when present (see rof_slz.c), which is far faster.
+Pure Python; uses librofslz.so (Windows: librofslz.dll) when present (see rof_slz.c), which is far faster.
 """
 import ctypes, os, struct, sys
 
@@ -12,9 +12,13 @@ class SlzError(ValueError):
 
 
 _lib = None
-_so = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'librofslz.so')
+_so = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'librofslz.dll' if os.name == 'nt' else 'librofslz.so')
 if os.path.exists(_so):
-    _lib = ctypes.CDLL(_so).slz_block
+    try:
+        _lib = ctypes.CDLL(_so).slz_block
+    except (OSError, AttributeError):                   # built for another system: go on without it
+        pass
+if _lib:
     _lib.restype = ctypes.c_long
     _lib.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
                      ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]

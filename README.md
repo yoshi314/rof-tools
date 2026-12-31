@@ -12,10 +12,55 @@ The scripts only read the archive. They never change it, never run the game, and
   `python3-numpy` and `python3-pil`
 - `0000.bin` in this folder. `0001.bin` is optional; it holds the high-resolution versions
 - Disk space: unpacking everything makes about 55,000 files, 21 GB, from `0000.bin`, and 46,000 files, 110 GB, from `0001.bin`
-- Two C libraries, already built for Linux (x86-64). To build them again you need `gcc` and `make`: run `make` in this folder, or `make slz` or
+- Two C libraries, already built for Linux (x86-64). On Windows build them yourself, see [Windows](#windows). To build them again you need `gcc` and `make`: run `make` in this folder, or `make slz` or
   `make cloth` for one of them. `make` builds only what is older than its source; `make -B` builds in any case
   - `librofslz.so` makes unpacking much faster. Without it the scripts still work, only slowly
   - `librofcloth.so` moves cloth and hair in cutscenes. Without it, use `rof_scene.py --no-physics`
+
+## Windows
+
+The scripts were written and tested on Linux. The DLLs below were built for Windows, but nothing has been run on Windows yet.
+
+**The easiest way is WSL** (`wsl --install` in PowerShell as administrator). In its Ubuntu window everything here works as written, and the two `.so` files are ready to use.
+Copy the archives into the Linux file system if you can; reading them from `/mnt/c` is slower.
+
+**Without WSL** install 64-bit Python from python.org, then the packages: `py -m pip install -r requirements.txt`. The scripts need `librofslz.dll` and `librofcloth.dll` in this folder
+instead of the `.so` files. Without the first one unpacking is very slow, without the second one you need `rof_scene.py --no-physics`. Choose one way to build them. All commands are for a terminal in this folder:
+
+1. **Zig**, a C compiler that pip installs. You need nothing else:
+
+   ```bat
+   py -m pip install ziglang
+   py -m ziglang cc -target x86_64-windows-gnu -O2 -s -shared -o librofslz.dll rof_slz.c
+   py -m ziglang cc -target x86_64-windows-gnu -O2 -s -shared -o librofcloth.dll rof_cloth.c
+   ```
+
+   It also writes two `.lib` files, which you can delete.
+
+2. **MSYS2** (msys2.org). Open "MSYS2 UCRT64" from the start menu; drive C is `/c` there. The Makefile makes `.dll` files on Windows:
+
+   ```text
+   pacman -S make mingw-w64-ucrt-x86_64-gcc
+   make
+   ```
+
+3. **Visual Studio** or its Build Tools, with "Desktop development with C++". Open "x64 Native Tools Command Prompt". These two commands have not been tried:
+
+   ```bat
+   cl /O2 /LD rof_slz.c /Fe:librofslz.dll /link /EXPORT:slz_block
+   cl /O2 /LD rof_cloth.c /Fe:librofcloth.dll /link /EXPORT:cloth /EXPORT:cloth_sizes
+   ```
+
+This shows whether Python finds both; it prints an error if one is missing or does not fit:
+
+```bat
+py -c "import rof_slz, rof_cloth; rof_cloth.library(); print('both work' if rof_slz._lib else 'librofslz.dll is missing or does not fit')"
+```
+
+- "cannot be loaded" usually means that Python and the DLL are for different processors. Both must be 64-bit x86; Python for ARM needs `-target aarch64-windows-gnu` with Zig.
+- Type `py` instead of `python3` in the commands of this file. Commands with `for`, `awk` or `\` at the end of a line are for a Linux shell: use WSL or Git Bash.
+  PowerShell and cmd do not replace `*.bin` by the file names. In PowerShell write `(Get-Item out\10404\0016_20000000_ffff4e25\*.bin)` instead.
+- If Japanese text gives a `UnicodeEncodeError`, type `$env:PYTHONUTF8 = 1` in PowerShell, or `set PYTHONUTF8=1` in cmd, and try again.
 
 ## The scripts
 
@@ -126,7 +171,8 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
 - "Clothes" appears beside the models of Zephyr, Leanne and Vashyron: choose an outfit (jacket, T-shirt or costume) and an item for each kind of garment, with the names from the game,
   also hair colour, lenses, glasses, belts and Leanne's headwear. An animation goes on when you change something. The heroes also wear the chosen jacket or T-shirt outfit when they speak in "Voices",
   and everything in "Scenes" ("chosen clothes" below a scene turns it off). Each new outfit means a new conversion of the scene, which stays in a folder `wear_...` in the folder of the scenes (often
-  20 to 100 MB for a scene); delete these folders when you like. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
+  20 to 100 MB for a scene). "heroes in high resolution" below a scene works with and without chosen clothes; it needs `0001.bin` beside `0000.bin`, and its folders are called `high_...`.
+  You can delete all these folders at any time. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
 - "Save as .glb" saves the model that you see, with its clothes and the chosen animation, for Blender and other programs.
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
   the models: choose a model and click "Textures". Click a picture to see it in full size, and "save" to get it as PNG. Relief maps (normal maps) come last.
@@ -241,7 +287,10 @@ A hero in clothes of your choice, with item numbers from `clothes.csv`; the mode
 
 ```sh
 python3 rof_faa.py --wear 577,635 --archive 0000.bin --glb out/zephyr.glb
+python3 rof_faa.py --wear 577,635 --high --archive 0000.bin --glb out/zephyr_high.glb
 ```
+
+`--high` takes the high-resolution versions, which are in `0001.bin`.
 
 Open the result in Blender with File > Import > glTF 2.0. Mouth shapes and expressions should appear as shape keys.
 The speed is 60 frames per second: cutscenes play one animation frame per scene frame, and the recorded speech gives about 59 scene
@@ -509,7 +558,8 @@ python3 rof_scene.py out/10028/0000_80000000_00000015.bin --scene 3 --glb out/sc
 ```
 
 An item belongs to one hero and one outfit (jacket, T-shirt or costume), so the numbers decide which outfit each hero wears; what you leave out is the first item of its kind, without glasses and headwear.
-It also works with `--all`. Some scenes use special models of the heroes, such as Leanne in her pig shirt; these keep their clothes.
+It also works with `--all`. With `--high` the dressed heroes are in high resolution, which needs `0001.bin` beside `0000.bin`; the map and everyone else stay as they are. The file gets much larger
+(149 instead of 98 MB for this scene). Some scenes use special models of the heroes, such as Leanne in her pig shirt; these keep their clothes.
 
 To use any other model, extract it and add `--use ID=FILE`, with the model id that the
 listing shows: `--use 000001f8=other.bin`. It must have the same bone names. In file names, a model's id is 10000 (hexadecimal) higher:

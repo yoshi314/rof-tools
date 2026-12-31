@@ -248,10 +248,22 @@ class Library:
             raise ValueError(f'The clothes are not in these folders. Extract entry {entry}, then start the viewer again')
         return [self.garments[entry, p] for p in parts], [(node, self.garments[entry, p]) for node, p in things]
 
-    def scene_clothes(self, n, wear, archive):
-        """The clothes 500_612... as they count for scene n: only its heroes, and not what they wear anyway. '' if that leaves nothing"""
-        heroes = self.cast.get(self.scenes[n][:2], ())
-        return '_'.join(map(str, rof_wear.short(self.wardrobe(archive)[1], rof_wear.parse(wear), heroes))) if wear and heroes else ''
+    def can_be_high(self, n, archive):
+        """Whether scene n has a hero and the high-resolution versions are there"""
+        return bool(self.cast.get(self.scenes[n][:2])) and all(map(os.path.isfile, (archive, os.path.join(os.path.dirname(os.path.abspath(archive)), '0001.bin'))))
+
+    def scene_clothes(self, n, wear, high, archive):
+        """The folder for scene n with the clothes 500_612...: wear_... or, with the heroes in high resolution, high_... and the items that count:
+        only for the heroes in this scene, and not what they wear anyway. '' for the normal scene"""
+        heroes, high = self.cast.get(self.scenes[n][:2], ()), high and self.can_be_high(n, archive)
+        if not heroes or not (wear or high):
+            return ''
+        clothes = self.wardrobe(archive)[1]
+        items = rof_wear.short(clothes, rof_wear.parse(wear), heroes) if wear else []
+        if high:                                                       # the others need an item too: the first jacket
+            dressed = {c[2] for c in clothes if c[0] in items}
+            items = sorted(items + [next(c[0] for c in clothes if c[2:4] == (h, 0) and c[5] == 1) for h in heroes - dressed])
+        return '_'.join(['high' if high else 'wear', *map(str, items)]) if items else ''
 
     # ---- models ----
     def build(self, n, wear='', archive=''):
@@ -502,7 +514,7 @@ class Studio:
     def base(self, n, japanese, wear):
         """The files of a scene without their extension. rof_scene.py --all uses the same names. wear: from Library.scene_clothes"""
         script, number = self.library.scenes[n][:2]
-        return os.path.join(self.folder, *(['ja'] if japanese else []), *(['wear_' + wear] if wear else []), '%08x_scene%02d' % (script, number))
+        return os.path.join(self.folder, *(['ja'] if japanese else []), *([wear] if wear else []), '%08x_scene%02d' % (script, number))
 
     def files(self, n, japanese, wear=''):
         """[.glb, .wav, subtitles in each language], None for those that do not exist"""
@@ -542,7 +554,7 @@ class Studio:
                         return
                     job['start'] = time.monotonic()
                     child = subprocess.Popen([sys.executable, rof_scene.__file__, self.library.scripts[script], '--scene', str(number), '--glb', os.path.join(tmp, os.path.basename(b) + '.glb'),
-                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS, *(['--wear', wear] if wear else [])],
+                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS, *(['--wear', wear.partition('_')[2]] if wear else []), *(['--high'] if wear.startswith('high') else [])],
                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
                     self.running.add(child)
                 text = child.communicate()[0].decode('utf-8', 'replace').strip()
@@ -563,6 +575,9 @@ class Studio:
         with self.lock:
             self.closed = True
             for c in list(self.running):
+                if os.name == 'nt':                                    # Windows has no process groups like these: /T also ends its children
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(c.pid)], capture_output=True)
+                    continue
                 try:
                     os.killpg(c.pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -606,7 +621,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path.startswith('/api/'):
                 wear = re.search(r'[?&]wear=(\w*)', self.path)
-                return self.api(path[5:].split('/'), wear[1] if wear else '')
+                return self.api(path[5:].split('/'), wear[1] if wear else '', bool(re.search(r'[?&]high=1(&|$)', self.path)))
             if path == '/':
                 path = '/index.html'
             if path not in STATIC:
@@ -618,7 +633,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ERRORS as x:
             self.answer(500, 'application/json', json.dumps({'error': str(x) or type(x).__name__}).encode())
 
-    def api(self, part, wear):
+    def api(self, part, wear, high=False):
         L = self.server.library
         what, *numbers = part
         shape = {'list': 0, 'outfits': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'voices': 0, 'voice': 2, 'pictures': 1, 'picture': 2, 'thumb': 1, 'icon': 2, 'icons': 1, 'scenes': 0, 'scene': 2, 'film': 3, 'save': 2 if len(numbers) == 2 else 1}.get(what)     # save: with or without an animation
@@ -629,7 +644,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         numbers = [int(x) for x in numbers]
         more = (wear, self.server.studio.archive) if wear else ()
         if what in ('scenes', 'scene', 'film'):
-            return self.scene(wear, what, *numbers)
+            return self.scene(wear, high, what, *numbers)
         fits = {'sound': ('sound', 'voice'), 'pictures': ('picture', 'model'), 'picture': ('picture', 'model'), 'thumb': ('picture',), 'icon': ('picture',), 'icons': ('picture',), 'voice': ('voice',)}.get(what, ('model',))
         if numbers and not (numbers[0] < len(L.items) and L.items[numbers[0]].kind in fits):
             return self.answer(404, 'text/plain', b'not found')
@@ -671,16 +686,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(200, 'audio/wav', data, {'X-Channels': str(channels)})
         self.answer(200, kind, data)
 
-    def scene(self, wear, what, n=0, japanese=0, file=0):
+    def scene(self, wear, high, what, n=0, japanese=0, file=0):
         L, studio = self.server.library, self.server.studio
         L.scenes_read.wait()
         if what == 'scenes':
             return self.answer(200, 'application/json', json.dumps({'scenes': L.scenes, 'scripts': len(L.scripts)}).encode())
         if n >= len(L.scenes) or japanese > 1 or file > 1 + len(LANGS):
             return self.answer(404, 'text/plain', b'not found')
-        wear = L.scene_clothes(n, wear, studio.archive)
+        wear = L.scene_clothes(n, wear, high, studio.archive)
         if what == 'scene':
-            return self.answer(200, 'application/json', json.dumps({**studio.status(n, japanese, wear), 'dressed': bool(wear)}).encode())
+            return self.answer(200, 'application/json', json.dumps({**studio.status(n, japanese, wear), 'dressed': wear.partition('_')[0], 'high': L.can_be_high(n, studio.archive)}).encode())
         path = studio.files(n, japanese, wear)[file]
         if not path:
             return self.answer(404, 'text/plain', b'not found')

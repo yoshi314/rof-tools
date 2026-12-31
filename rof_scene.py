@@ -5,7 +5,7 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
        rof_scene.py SCRIPT --scene N             list the cameras and objects of scene number N
        rof_scene.py SCRIPT --scene N --glb OUT.glb --models 0000.bin [--speech en|ja|none] [--map ID|none] [--hour 12]
                                                      [--no-effects] [--no-music] [--no-physics] [--tracks] [--subtitles LANG...|none]
-                                                     [--wear ITEM,ITEM...] [--use ID=MODEL.fsa]... [--fps 60]
+                                                     [--wear ITEM,ITEM... [--high]] [--use ID=MODEL.fsa]... [--fps 60]
                                                  write the scene with its models and animations, which are read from the
                                                  archive (Blender: File > Import > glTF). Without --models: paths only.
                                                  Speech moves the mouths (default: en). OUT.wav gets all sound: speech, effects,
@@ -19,7 +19,8 @@ usage: rof_scene.py SCRIPT...                    list the scenes in the scripts
                                                  none leaves it out. --hour: time of day, which moves some lights of the map
                                                  and chooses its day or night music
                                                  --wear: the clothes of the heroes, as item numbers from clothes.csv (rof_tables.py writes it).
-                                                 The numbers tell which hero wears them and in which outfit
+                                                 The numbers tell which hero wears them and in which outfit. --high: these heroes in high
+                                                 resolution; needs 0001.bin beside 0000.bin. Everything else stays in normal resolution
                                                  --use: take this unpacked model file for the model with this id
        rof_scene.py SCRIPT... --all DIR --models 0000.bin [the options above] [--jobs N]
        rof_scene.py --all DIR --models 0000.bin  write every scene of these scripts, or without SCRIPT of the whole archive, to DIR as
@@ -808,7 +809,7 @@ def export_all(a, use, langs):
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('files', nargs='*')
-    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
+    p.add_argument('--scene', type=int); p.add_argument('--all', metavar='DIR'); p.add_argument('--jobs', type=int); p.add_argument('--glb'); p.add_argument('--models', metavar='ARCHIVE'); p.add_argument('--speech', choices=('en', 'ja', 'none'), default='en'); p.add_argument('--map', metavar='ID'); p.add_argument('--hour', type=float, default=12.); p.add_argument('--no-effects', action='store_true'); p.add_argument('--no-music', action='store_true'); p.add_argument('--tracks', action='store_true'); p.add_argument('--no-physics', action='store_true'); p.add_argument('--subtitles', nargs='+', metavar='LANG', choices=rof_text.LANGS + ('none',)); p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--high', action='store_true'); p.add_argument('--use', metavar='ID=FILE', action='append', default=[]); p.add_argument('--fps', type=float, default=60.); a = p.parse_args()
     if not a.files and not (a.all and a.models): p.error('SCRIPT is missing' + (': only --all with --models works without it' if a.all else ''))
     if a.all and (a.glb or a.scene is not None): p.error('--all writes every scene: leave out --scene and --glb')
     if a.jobs is not None and (a.jobs < 1 or not a.all): p.error('--jobs needs --all and a number from 1')
@@ -831,7 +832,8 @@ def main():
     langs = [] if a.subtitles == ['none'] else list(dict.fromkeys(a.subtitles or ['en']))
     if a.map is not None and a.map != 'none' and not re.fullmatch('[0-9a-fA-F]{1,8}', a.map): p.error('--map needs the hexadecimal id of a map, or none')
     if not 0 < a.fps < float('inf'): p.error('--fps must be above 0')
-    a.worn = rof_wear.fetch(a.models, rof_wear.parse(a.wear)) if a.wear else {}
+    if a.high and not a.wear: p.error('--high needs --wear')
+    a.worn = rof_wear.fetch(a.models, rof_wear.parse(a.wear), a.high) if a.wear else {}
     if set(a.worn) & set(use): p.error('--use and --wear are for the same hero')
     if a.all: return export_all(a, use, langs)
     for name in a.files:

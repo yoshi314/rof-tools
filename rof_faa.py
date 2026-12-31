@@ -11,9 +11,10 @@ usage: rof_faa.py FILE.faa...                 summary
                                               Blend shapes (faces, oil...) become shape keys, moved by the
                                               animation if it has tracks for them
        rof_faa.py --model M.fsa --glb OUT.glb the model and its shapes without an animation
-       rof_faa.py [FILE.faa...] --wear ITEM,ITEM... --archive 0000.bin --glb OUT.glb
+       rof_faa.py [FILE.faa...] --wear ITEM,ITEM... [--high] --archive 0000.bin --glb OUT.glb
                                               a hero in these clothes instead of --model, read from the archive.
-                                              ITEM: numbers from clothes.csv (rof_tables.py writes it)
+                                              ITEM: numbers from clothes.csv (rof_tables.py writes it).
+                                              --high: in high resolution; needs 0001.bin beside the archive
        ... --voice V.bin... [--table ENTRY20.bin]
                                               also add an animation that speaks the voice file V (see
                                               rof_voice.py); the table adds the line's expression
@@ -439,9 +440,10 @@ def main():
     p.add_argument('files', nargs='*'); p.add_argument('--tracks', action='store_true')
     p.add_argument('--model'); p.add_argument('--glb'); p.add_argument('--also', nargs='+', default=[]); p.add_argument('--fps', type=float, default=60.)
     p.add_argument('--voice', nargs='+', default=[]); p.add_argument('--table')
-    p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--archive')
+    p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--archive'); p.add_argument('--high', action='store_true')
     a = p.parse_args()
     if a.model and a.wear: p.error('--model or --wear, not both: --wear chooses the model')
+    if a.high and not a.wear: p.error('--high needs --wear')
     if bool(a.wear) != bool(a.archive): p.error('--wear and --archive go together')
     if bool(a.model or a.wear) != bool(a.glb): p.error('--model or --wear, and --glb go together')
     if not a.files and not a.glb: p.error('no files given')
@@ -458,7 +460,7 @@ def main():
         also = [read(n, Fsa) for n in a.also]; put = None
         if a.wear:
             import functools, rof_wear
-            worn = list(rof_wear.fetch(a.archive, rof_wear.parse(a.wear)).values())
+            worn = list(rof_wear.fetch(a.archive, rof_wear.parse(a.wear), a.high).values())
             if len(worn) != 1: raise FaaError('--wear needs the clothes of one hero, these are for %d' % len(worn))
             d = worn[0]; F = Fsa(d.model); also = [Fsa(b) for b in d.textures] + also; put = functools.partial(rof_wear.add_model, things=[(n, Fsa(b)) for n, b in d.things], costume=d.outfit == 2)
             print('%s in the %s outfit: %s' % (rof_wear.HEROES[d.hero], rof_wear.OUTFITS[d.outfit], ', '.join(d.names)))

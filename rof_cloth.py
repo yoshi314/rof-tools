@@ -59,10 +59,12 @@ _lib = None
 def library():
     global _lib
     if _lib is None:
-        so = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'librofcloth.so')
-        if not os.path.exists(so): raise ClothError('librofcloth.so is missing. Build it: make cloth (rof_scene.py --no-physics works without it)')
-        l = ctypes.CDLL(so); l.cloth_sizes.restype = l.cloth.restype = ctypes.c_long
-        if [l.cloth_sizes(i) for i in range(5)] != [ctypes.sizeof(x) for x in (_Particle, _Link, _Shape, _Manager, _Wind)]: raise ClothError('librofcloth.so does not match rof_cloth.py, build it again')
+        name = 'librofcloth.dll' if os.name == 'nt' else 'librofcloth.so'; so = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+        if not os.path.exists(so): raise ClothError(name + ' is missing. Build it: make cloth, or see "Windows" in README.md (rof_scene.py --no-physics works without it)')
+        try: l = ctypes.CDLL(so); l.cloth, l.cloth_sizes
+        except (OSError, AttributeError) as e: raise ClothError('%s cannot be loaded, build it again on this computer: %s' % (name, e))
+        l.cloth_sizes.restype = l.cloth.restype = ctypes.c_long
+        if [l.cloth_sizes(i) for i in range(5)] != [ctypes.sizeof(x) for x in (_Particle, _Link, _Shape, _Manager, _Wind)]: raise ClothError(name + ' does not match rof_cloth.py, build it again')
         _lib = l
     return _lib
 
