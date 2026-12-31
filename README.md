@@ -195,20 +195,108 @@ python3 rof_tables.py 0000.bin out/tables
 ```
 
 It writes `items.csv`, `recipes.csv`, `enemies.csv` (health of the body and up to 8 parts), `characters.csv` (names of the models) and all tables as plain numbers in the
-folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, 10 steps, probably the difficulty).
+folder `raw`. `--lang de` gives German names. The health is the value in the table; the game multiplies it by 1 to 5 (table `3/16`, the difficulty, see below).
 The level is computed with the formula of the program. Negative damage belongs to medicine and probably heals. `enemies.csv` also has other
 targets, such as drums and switches. The model number is that of the model files: 5301 is `000014b5`, and the file has `000114b5`.
 `enemy_parts.csv` has the hardness, the resistances and the drops of each body and part. `x` values multiply the damage: 3 is weak, 0.5 is resistant, below 0 probably heals.
-`enemy_attacks.csv` has the attacks with their kind, damage and status effects. Which of the two drops falls when is not known.
-`weapon_levels.csv` has the experience for each weapon level and what the level multiplies.
+`enemy_attacks.csv` has the attacks with their kind, damage and status effects. The last three columns are used by the enemies when they choose (see "What enemies do" below): `area radius` is the area in which they
+count other targets, `spares no friends` marks attacks that also count other enemies and the attacker itself as hit, and beyond `range` x `weak choice beyond range x` the attack counts only a tenth.
+
+`battles.csv` says which enemies stand where and when: one line for each group that a battle can use. `battle_enemies.csv` has each enemy of a group. The columns:
+
+- `place`, `level`, `hex x`, `hex y`: the map, and for battles on the world map the Level and the hex.
+- `when`: `mission` (the mission in the column `mission` is active), `story` (from `from` up to, not including, `until`; 3000 is the start of chapter 3, 99999 has no end), `normal` (nothing else fits), `arena` (`from` is the
+  arena rank; at every fifth rank the third fight is fixed). The program looks for them in this order: mission, story, normal.
+  `other` is a second battle of the same map, or one in the Arena map, that these rules never choose. `unknown` is a group that no table names. How the game uses these two was not found.
+- `time`: empty means all day. Only 34 of the 399 battles differ between day (5:30 to 16:30) and night.
+- `variant`: the program takes one of the variants at random.
+- `active enemies at most`: the limit on Normal; the difficulty multiplies it (table below). It is 1, 2 or 3.
+- `leaders`: the enemies that the group marks. `reward` and its chance belong to the whole group; the program lowers a chance below 100 by up to a third.
+- `chance to be there %` and `chance to come back %`: an enemy can be missing from the start; a dead one can return when you change the map (0: it stays dead).
+- `start 1` to `start 6`: the place and the angle of the enemy, one for each side from which you can enter. Empty means the same as `start 1`.
+
+Difficulty: the menu shows the levels you have finished and the next one.
+
+| Level | 1 Normal | 2 Hard | 3 Advanced | 4 Professional | 5 Masochist | 6 Extreme | 7 Beyond | 8 Legendary | 9 Ultimate | 10 Zenith |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Enemy health and attack damage x | 1 | 1.2 | 1.4 | 1.6 | 1.8 | 2.1 | 2.4 | 2.7 | 3 | 5 |
+| Active enemies x | 1 | 1.5 | 2 | 2.5 | 3 | 3.5 | 4 | 4.5 | 5 | 5.5 |
+
+`Active enemies` multiplies a limit of each battle: how many enemies can have a turn to act at the same time (rounded up, at most 16). The next part says what they do with it.
+
+What enemies do. This was read from the program; the game was never run, so nothing here was watched in a fight. Distances are in the units of the maps, times in seconds.
+
+- **Turns.** Enemies do not act one after the other. An enemy needs a right to move or a right to attack, and `Active enemies` is the number of rights. It gives a right back when it no longer needs it, or after 6 seconds.
+  Free rights go to enemies that want to attack first, then to those that want to move. Among them the winner has the best target score, is close to the hero you control (nothing is left of the score at 3000) and has attacked less
+  often than the others. An enemy whose chosen weapon heals comes before all others.
+- **What it notices.** Heroes within 3000 with nothing in between. A hero once noticed is not forgotten, whatever the distance.
+- **Target and weapon.** It gives every pair of weapon and hero a score and takes the best: expected damage (with the resistances) and status effects, divided by the health the hero has left, times 10 if it kills,
+  divided by the square of the distance. So near and weak heroes are preferred. Heroes it cannot reach, and weapons without bullets, come last. Damage to other enemies in the area lowers the score, damage to itself 10 times as much.
+  While you attack an enemy that is already hurt, the others prefer the hero you control. Weapons with negative damage are used on enemies (or itself) that lost at least 10 health.
+- **Order of actions.** It does the first of these that is possible: turn a part towards you as a shield (when you attack it and it is badly hurt or has no bullets); go to an exit of the map (tried once a minute, only on maps with exits); pick up a dropped item nearby;
+  go behind cover (only one kind of enemy, the Shocker class); step back until it is out of its own blast (1.3 x `area radius`); attack; hold its place, if it has the order to; walk around an obstacle;
+  walk to the target until it is in range; keep away from the hero you control; turn to the target; wait. Some bosses and special enemies have their own list.
+- **Attack.** In range and in view it starts to charge and turns to the target. When the charge is full it waits for a right to attack, then fires. It stops when the target changes, leaves the range or is hidden.
+
+The experience for damage is divided by the health factor, so the higher health alone gives no more experience. The drop chances do not use the level.
+
+Item drops in the program: the normal and the rare drop of a body or part are rolled separately, so both can fall. Each body and part drops once: the body when the enemy dies, a part when it is destroyed.
+
+    normal: chance x item drops x terminal
+    rare:   chance x (item drops x terminal + combo)
+
+- `item drops` is the factor of the worn items of the character with the last hit (Lucky Charm 1.2, EXP Trainer 0.8).
+- `terminal` is 2 with the terminal effect "Item Drop Rate" (normal) or "Rare Item Drop Rate" (rare), otherwise 1. The effect "Item Drop Rate x1.5" also has 2 in the table.
+- `combo` depends on the hits in a row, with less than 3 s between them: 0 below 150 hits, 0.03 at 150, rising to 0.06 at 399, and 0.1 from 400.
+- A chance of 100 always falls and a chance of 0 never falls. The roll makes every other chance up to 1 point higher: 50 % is 51 %.
+
+A Smackdown can also release chips, for most enemies the Silver Chip and the Gold Chip. Each hit has a chance of 10 % + 3 % per charge level (at most 80 %) for silver and a tenth of that for gold,
+multiplied by the same worn item and terminal factors. One Smackdown gives at most 20 silver and 5 gold.
+`charge_levels.csv` has for each charge level what it multiplies and the bonus that each hero gets with each type of weapon, and the experience that this weapon level needs.
+`status_effects.csv` has the time, the damage and the speed factors of each status effect. The names of 6 to 11 are not from the game; they say what the values do.
 
 How the program computes the damage of one hit:
 
     amount = (damage + random 0 to 1 x random extra damage) x attacker x shot
-    hit    = amount x (1 - hardness / 100 x "for soft targets" / 100) x resistance x level x random 0.9 to 1.1
+    hit    = amount x (1 - hardness / 100 x "for soft targets" / 100) x resistance x charge x bonus x random 0.9 to 1.1
 
-`attacker` is 1 for your characters and for enemies the factor that also multiplies their health (table `3/16`). `resistance` is the `x` value for the kind of damage. `level` counts only for machine guns.
-`shot` is 1 unless the attack sets it; what sets it, for example the charge, is not worked out. Status effects and worn items multiply the hit too.
+`attacker` is 1 for your characters and for enemies the factor that also multiplies their health (table `3/16`). `resistance` is the `x` value for the kind of damage.
+`shot` is 1 for your characters; a few attacks set another value. Status effects and worn items multiply the hit too.
+
+`charge` is for machine guns only: 1 + 1.1 x (charge level - 1), so 10.9 at level 10. Handguns multiply the HP break instead (1 + 1.5 x (level - 1)), thrown items the chance to knock down
+(1 + 0.5 x (level - 1)). `bonus` is the factor of "Damage Up". While the hero charges, every level can give a bonus. A hero holds up to 3 bonuses of different types; a new one of the same type
+replaces the old one. Before the shots, the program decides for each bonus with its chance if it works. What the bonuses do:
+
+| Bonus | Effect in the program |
+|---|---|
+| Knockdown Rate Up | multiplies the chance to knock down |
+| Penetration | hits the part in front, the parts on the opposite side and the body; without it a hit on a part does not reach the body |
+| Damage Up | multiplies the damage |
+| Stun | every body or part that takes damage adds 1.5 seconds to the stun time, up to 5 seconds |
+| Full Scratch | a hit that does damage counts as the full health of the body or part. `full scratch x` in `enemies.csv` is the chance that the enemy lets it work; 0 is immune |
+| Ailment | multiplies the chance of status effects |
+| Charge Cancel | sets the charge of the enemy to 0 for all its targets |
+| Hyper Damage | hits the body and all parts in all 16 directions, each once |
+
+`knockdown x` in `enemies.csv` multiplies the chance to knock down. `stun by a hit on the body` is "no" for enemies that only a hit on a part can stun.
+
+Status effects in the program:
+
+| Effect | Time | What it does |
+|---|---|---|
+| Poison | 15 s | 1 % of full health each second as direct damage |
+| Burning | 15 s | 2 % of full health each second as scratch damage; ends freezing and oil |
+| Freezing | 15 s | speed 0; ends burning |
+| Electrocution | 15 s | charge speed x 0.25 |
+| Stun | 1.5 s for each hit body or part, up to 5 s | the target cannot act (many actions check for it) |
+| Oil | 15 s | speed x 0.6, charging x 0.36 (both factors count); takes double fire damage; burning is 100 times as likely |
+| Sonic Chug | 60 s | speed x 1.5 (the text of the item says double) |
+| Anti-Damage, Anti-Heat, Anti-Ice, Anti-Bolt, Anti-Toxin | 60 s | half damage of that kind; the item Anti-All gives all five |
+
+Effects 6 to 10 are in the tables, but no attack or item causes them. Effect 11 (charge speed x 1.5) has an attack, but no item uses it. The Cure Kit removes effects 0 to 10.
+
+The time is game time: it runs slower in slow motion. A new hit with the same effect starts the time again; only stun adds up. Resistances change the damage; each tick does at least 1 before them.
+The chance is that of the shot x the "Ailment Rate" bonus x the factor of the target. Burning a frozen target or freezing a burning one is 10 times less likely.
 Scratch damage never kills: it moves health into a second counter. Direct damage takes health away and clears that counter.
 
 For `rof_text.py`, keep the file names that `rof_pack.py` gives, because they are used to tell the language. The game stores pictures of

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Write the game's tables (items, recipes, enemies, characters and raw numbers) from entry 20 of 0000.bin as .csv files.
+"""Write the game's tables (items, recipes, enemies, battles, characters and raw numbers) from entry 20 of 0000.bin as .csv files.
 
 usage: rof_tables.py 0000.bin OUTDIR [--lang en]
 """
-import argparse, csv, os, struct, sys
+import argparse, collections, csv, os, struct, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rof_pack as P
 import rof_text
 
 ENTRY, NAMES = 20, 0xE
-ITEM, DESCRIPTION, CHARACTER = 117, 2165, 95325   # item N has name N + 117 and description N + 2165, character N has name N + 95325
+ITEM, DESCRIPTION, CHARACTER, BONUS, PLACE, MISSION = 117, 2165, 95325, 107902, 5287, 107020   # item N has name N + 117 and description N + 2165, character N has name N + 95325
 LANGS = 'ja', 'en', 'fr', 'de', 'es', 'it', 'ko', 'zh-Hans', 'zh-Hant'   # order of the files in the names package
 TEXTS = (3, 12), (3, 54), (3, 58)                                  # chapter and level names, not tables
 u16 = lambda r, q: struct.unpack_from('<H', r, q)[0]
@@ -56,7 +56,10 @@ def raw(path, R):
     write(path, ['0x%02x' % (4 * i) for i in range(n)], zip(*([round(x, 5) for x in f] if o else c for c, f, o in zip(cols, fl, ok))))
 
 
+ARENA = 20230                                       # map
 KINDS = ['physical', 'fire', 'ice', 'electric', 'poison']
+STATUS = ['poison', 'burning', 'freezing', 'electrocution', 'stun', 'oil', 'slow (unused)', 'slow charging (unused)', 'unused', 'unused', 'stop (unused)',
+          'fast charging (no item)', 'Sonic Chug', 'Anti-Damage', 'Anti-Heat', 'Anti-Ice', 'Anti-Bolt', 'Anti-Toxin']
 HITS = {0: 'scratch', 1: 'direct'}
 
 
@@ -101,8 +104,8 @@ def enemies(T, M):
         if not m: continue
         b = hp(u32(sets[u32(r, 0x10)], 4)) if u32(r, 0x10) in sets else ''
         p = [hp(u32(parts[u32(r, q)], 8)) if u32(r, q) in parts else '' for q in range(0x48, 0x68, 4)]
-        a = sum(x for x in [b] + p if x != '')
-        E.append([u32(r, 0), M.get(m + CHARACTER, ''), u32(r, 0x80) or '', m, max(1, int((a / 3) ** .5)), a, b, *p])   # the program computes the level like this
+        a = sum(x for x in [b] + p if x != ''); s = sets.get(u32(r, 0x10))
+        E.append([u32(r, 0), M.get(m + CHARACTER, ''), u32(r, 0x80) or '', m, max(1, int((a / 3) ** .5)), a, b, *p, *([round(f32(s, 0x40), 3), round(f32(s, 0x4C), 3), 'no' if s[0x2A] else 'yes'] if s else [''] * 3)])   # the program computes the level like this
     return E
 
 
@@ -129,28 +132,80 @@ def fights(T, M):
                 if not g or not s: continue
                 k = kinds.get(u32(s, 4)); e = effects.get(u32(s, 0x30))
                 A.append([u32(r, 0), name, place, w, KINDS[u32(k, 8)] if k else '', HITS.get(s[0x2C], s[0x2C]), i32(s, 8), i32(s, 0xC), g[0x11], i32(g, 0x18), i32(g, 4), i32(g, 0x1C), i32(g, 0x20),
-                          i32(k, 4) if k else '', *([f32(e, q) for q in (8, 0xC, 0x10, 4)] if e else [''] * 4)])
+                          i32(k, 4) if k else '', *([f32(e, q) for q in (8, 0xC, 0x10, 4)] if e else [''] * 4),
+                          i32(s, 0x14), 'yes' if g[0x13] else '', f32(weapons[w], 0x28) or ''])
     return P, A
+
+
+TIMES = ['5:30', '9:30', '16:30', '19:00']                                              # the four parts of a day begin at these times (0x1412d4390)
+
+
+def battles(T, M):
+    """Which group of enemies stands where and when (the choice at 0x1412cdda0 and 0x1412ce600), and the enemies of each group."""
+    setups, groups, points, floors, fighters = (by(T, *k) for k in ((3, 29), (3, 28), (3, 25), (0, 0), (3, 21))); s16 = lambda b, q: struct.unpack_from('<h', b, q)[0]
+    story, mission, members, B, F, seen, normal = {}, {}, {}, [], [], set(), set()
+    for r in rows(T[3, 52]): story.setdefault(u32(r, 4), []).append((u32(r, 8), u32(r, 0xC)))
+    for r in rows(T[4, 3]):
+        if u32(r, 0): mission.setdefault(u32(r, 4), []).append(M.get(u32(r, 0) + MISSION, u32(r, 0)))
+    for r in rows(T[3, 27]): members.setdefault(u32(r, 4), []).append(r)
+    who = lambda r: M.get(u32(fighters[u32(r, 8)], 8) + CHARACTER, '') if u32(r, 8) in fighters else ''
+
+    def add(where, when, time, variant, g):
+        seen.add(g); G = groups.get(g); team = members.get(g, [])
+        if not G: return
+        chiefs = {u32(G, q) for q in range(4, 0x14, 4)} - {0}; count = collections.Counter(who(r) for r in team); gift = u16(G, 0x14)
+        B.append([*where, *when, time, variant, g, G[0x1A], len(team), ', '.join('%d %s' % (n, x) for x, n in count.items()), ', '.join(who(r) for r in team if u32(r, 0) in chiefs),
+                  M.get(gift + ITEM, gift) if gift else '', G[0x16] if gift else ''])
+
+    for r in setups.values():
+        i, m, f = u32(r, 0), u32(r, 4), floors.get(u32(r, 0x38)); where = [i, m, M.get(m + PLACE, ''), f[4] if f else '', *((r[0x3C], r[0x3D]) if f else ('', ''))]
+        if i in mission: when = ['mission', '', '', ' / '.join(dict.fromkeys(map(str, mission[i])))]
+        elif i in story: when = ['story', ' / '.join(str(a) for a, _ in story[i]), ' / '.join(str(b) for _, b in story[i]), '']
+        else: when = ['other' if m in normal or m == ARENA or r[0x3E] else 'normal', '', '', '']; normal.add(m)   # the program takes the first one of a map
+        slots = [[u32(r, 8 + 12 * t + 4 * k) for k in range(3)] for t in range(4)]; begin = [t for t in range(4) if slots[t] != slots[t - 1]]
+        for n, t in enumerate(begin or [0]):
+            time = '%s-%s' % (TIMES[t], TIMES[begin[(n + 1) % len(begin)]]) if begin else ''
+            for k, g in enumerate(slots[t]):
+                if g: add(where, when, time, k + 1, g)
+    for r in rows(T[3, 2]):
+        for k in range(3): add(['', ARENA, M.get(ARENA + PLACE, ''), '', '', ''], ['arena', u32(r, 0), '', ''], '', k + 1, u32(r, 0x10 + 4 * k))
+    for r in rows(T[3, 4]): add(['', ARENA, M.get(ARENA + PLACE, ''), '', '', ''], ['arena, fight %d' % r[6], r[5], '', ''], '', '', u32(r, 8))
+    for g in groups:
+        if g not in seen and members.get(g): add([''] * 6, ['unknown', '', '', ''], '', '', g)
+    for g, G in groups.items():
+        for r in members.get(g, []):
+            start = [('%d %d %d %d' % (*(s16(points[p], q) for q in (8, 10, 12)), s16(r, 0x24 + 2 * k)) if p in points else '') for k in range(6) for p in [u32(r, 0xC + 4 * k)]]
+            F.append([g, u32(r, 8), who(r), 'yes' if u32(r, 0) in {u32(G, q) for q in range(4, 0x14, 4)} else '', r[0x32], r[0x33], *start])
+    return B, F
 
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1]); p.add_argument('archive'); p.add_argument('out'); p.add_argument('--lang', choices=LANGS, default='en')
-    a = p.parse_args(); T, M = load(a.archive, a.lang); I, C = items(T, M); E = enemies(T, M); P, A = fights(T, M); H = [(i, M[i + CHARACTER]) for i in by(T, 3, 13) if i + CHARACTER in M]; d = os.path.join(a.out, 'raw'); os.makedirs(d)
-    write(os.path.join(a.out, 'items.csv'), ['id', 'name', 'price', 'most you can carry', 'weight', 'bullets', 'charge speed', 'charge acceleration', 'time between shots', 'spread', 'damage', 'random extra damage', 'knockback', 'HP break',
+    a = p.parse_args(); T, M = load(a.archive, a.lang); I, C = items(T, M); E = enemies(T, M); P, A = fights(T, M); B, F = battles(T, M); H = [(i, M[i + CHARACTER]) for i in by(T, 3, 13) if i + CHARACTER in M]; d = os.path.join(a.out, 'raw'); os.makedirs(d)
+    write(os.path.join(a.out, 'items.csv'), ['id', 'name', 'price', 'most you can carry', 'weight', 'bullets', 'charge speed', 'charge acceleration', 'time between shots', 'spread', 'damage', 'random extra damage', 'knockdown %', 'HP break',
           'physical damage x', 'fire damage x', 'ice damage x', 'electric damage x', 'poison damage x', 'experience x', 'item drops x', 'smackdown x', 'knockback x', 'bonus shot x', 'kind', 'for soft targets', 'hit', 'description'], I)
     write(os.path.join(a.out, 'recipes.csv'), ['id', 'name', 'makes', 'cost'] + [x for k in range(1, 7) for x in ('ingredient %d' % k, 'number %d' % k)], C)
-    write(os.path.join(a.out, 'enemies.csv'), ['number', 'name', 'number in the enemy record', 'model', 'level', 'all health', 'body'] + ['part %d' % k for k in range(1, 9)], E)
+    write(os.path.join(a.out, 'enemies.csv'), ['number', 'name', 'number in the enemy record', 'model', 'level', 'all health', 'body'] + ['part %d' % k for k in range(1, 9)] + ['knockdown x', 'full scratch x', 'stun by a hit on the body'], E)
     write(os.path.join(a.out, 'characters.csv'), ['model', 'name'], H)
-    write(os.path.join(a.out, 'weapon_levels.csv'), ['level', 'experience', 'handgun HP break x', 'machine gun damage x', 'third factor'], [[u32(r, 0), u32(r, 4), *(round(f32(r, q), 3) for q in (8, 0xC, 0x10))] for r in by(T, 3, 51).values()])
-    write(os.path.join(a.out, 'enemy_parts.csv'), ['number', 'name', 'place', 'health', 'hardness'] + [k + ' damage x' for k in KINDS] + ['drop 1', 'chance 1 %', 'drop 2', 'chance 2 %'], P)
+    bonus = lambda i: M.get(i + BONUS, i) if i else ''
+    write(os.path.join(a.out, 'charge_levels.csv'), ['level', 'experience for this weapon level', 'handgun HP break x', 'machine gun damage x', 'thrown item knockdown x']
+          + ['%s %s' % (h, w) for h in ('Zephyr', 'Leanne', 'Vashyron') for w in ('handgun', 'machine gun', 'thrown item')],
+          [[u32(r, 0), u32(r, 4), *(round(f32(r, q), 3) for q in (8, 0xC, 0x10)), *(bonus(u32(r, q)) for q in range(0x14, 0x38, 4))] for r in by(T, 3, 51).values()])
+    write(os.path.join(a.out, 'status_effects.csv'), ['number', 'name', 'seconds', 'damage each second, % of full health', 'kind', 'hit', 'speed x', 'charge speed x'] + ['takes %s damage x' % k for k in KINDS],
+          [[i, STATUS[i] if i < len(STATUS) else '', u32(r, 0xC) / 60, r[0x10], *([KINDS[u32(k[u32(r, 4)], 8)], HITS[int(r[0x11] > 0)]] if r[0x10] else ['', '']), *(round(f32(r, q), 3) for q in (0x14, 0x18)), *(round(f32(g[u32(r, 8)], q), 3) for q in range(8, 0x1C, 4))]
+           for k, g in [(by(T, 3, 14), by(T, 3, 46))] for i, r in enumerate(by(T, 3, 0).values())])
+    write(os.path.join(a.out, 'enemy_parts.csv'), ['number', 'name', 'place', 'health', 'hardness'] + [k + ' damage x' for k in KINDS] + ['drop', 'chance %', 'rare drop', 'rare chance %'], P)
     write(os.path.join(a.out, 'enemy_attacks.csv'), ['number', 'name', 'place', 'weapon', 'kind', 'hit', 'damage', 'random extra damage', 'hit chance %', 'bullets', 'range', 'time between shots', 'charge speed',
-                                                     'for soft targets', 'burn', 'freeze', 'electrocute', 'poison'], A)
+                                                     'for soft targets', 'burn', 'freeze', 'electrocute', 'poison', 'area radius', 'spares no friends', 'weak choice beyond range x'], A)
+    write(os.path.join(a.out, 'battles.csv'), ['battle', 'map', 'place', 'level', 'hex x', 'hex y', 'when', 'from', 'until', 'mission', 'time', 'variant', 'group', 'active enemies at most', 'enemies', 'enemy list', 'leaders',
+                                               'reward', 'reward chance %'], B)
+    write(os.path.join(a.out, 'battle_enemies.csv'), ['group', 'number', 'name', 'leader', 'chance to be there %', 'chance to come back %'] + ['start %d: x y z angle' % k for k in range(1, 7)], F)
     n = 0; other = []
     for (k, i), b in sorted(T.items()):
         R = rows(b) if (k, i) not in TEXTS else None
         if R: raw(os.path.join(d, '%d_%02d.csv' % (k, i)), R); n += 1
         else: other.append('%d_%02d' % (k, i))
-    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d characters and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(H), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
+    print('%d items, %d recipes, %d enemies (%d places, %d attacks), %d battles, %d characters and %d tables written to %s%s' % (len(I), len(C), len(E), len(P), len(A), len(B), len(H), n, a.out, '; not a table: ' + ' '.join(other) if other else ''))
 
 
 if __name__ == '__main__':

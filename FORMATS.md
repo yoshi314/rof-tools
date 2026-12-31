@@ -449,7 +449,7 @@ Names 1 to 117 (`The Last Line`, `Drum Pixie`...) are another list; what uses it
 35 numbers that the descriptions give (bullets, damage cuts) were compared with these columns, and all fit. The names of the other columns follow from which items change them.
 
 Guns, as the program finds their values (function at 0x1412f6520): item 0x10, row in `1/11`, 0x08, row in `1/1`. There 0x04 is the model, 0x08 the type (1 handgun, 4 machine gun),
-0x0C the row in `3/36` and 0x10 the row in `3/35`. `3/35`, shots, 60 bytes: 0x08 and 0x0C damage, 0x20 float knockback, 0x38 float HP break. Items that are used up have a
+0x0C the row in `3/36` and 0x10 the row in `3/35`. `3/35`, shots, 60 bytes: 0x08 and 0x0C damage, 0x20 float knockdown chance in percent, 0x38 float HP break. Items that are used up have a
 row in `1/9`. If byte 0x0C is 1, they are bullets and 0x08 is their row in `3/35`; their values replace those of the gun where they are greater than 0. If it is 0, they are thrown items
 or medicine and 0x04 is a row in `1/1`, as for guns. The damage of medicine is negative, so it probably heals. The values of all parts in `3/36` are added to those of the gun.
 `PDW-XN.VMAX` (item 1024) has no row in `1/11`, so it has no values.
@@ -457,8 +457,51 @@ or medicine and 0x04 is a row in `1/1`, as for guns. The damage of medicine is n
 `3/21`, 306 rows, everything that can stand in a fight: 0x08 model, 0x10 row in `3/24`, 0x48 8 x u32 parts, rows in `3/31`, 0x80 number in the enemy record. `3/24` 0x04 and `3/31` 0x08
 are rows in `3/26`, where 0x0C is the health. The info screen (0x1415f2a20) shows the text 95325 + model, the
 health of the body times the float at 0x08 of `3/16`, and a second number from 0x141566eb0: the root of (health of body and parts / 3), at least 1. That is probably the level.
-`3/16` has 10 rows with factors from 1 to 5; a stored number from 1 to 10 picks the row, probably the difficulty.
-`3/26`, 36 bytes: 0x08 row in `3/46` (as for worn items), 0x0C health, 0x14 2 x u16 items that drop, 0x18 2 x u8 their chances in percent.
+`3/16`, 12 bytes, 10 rows, is the difficulty: 0x04 factor for the number of active enemies, 0x08 factor for health and attack damage. The row is in bits 0 to 3 at 0x1A0 of the save; the name is text 108357 + row.
+The menu (0x1416159e0) writes it and lists one level more than have a clear count above 0 (bytes from 0x124 on, one for each level, at most 99; names from text 133760 on).
+0x04 x the byte at 0x72 of the battle, rounded up, at most 16 (0 = 16), goes to 0x194 of the enemy manager (0x1414eef10). These are rights to attack or to move (see "Enemy AI").
+0x141514750 divides the experience for damage by 0x08.
+
+Battles. 0x1414dfbc0 loads the battle of the map (u16 at 0x116 of the state object) to 0x1398 of the battle object; 0x1412ce0e0 builds it from four tables, 0x1414eef10 creates the enemies.
+`3/29`, 68 bytes, a battle: 0x04 map (name = text 5287 + map, 0x14136ebde), 0x08 4 times x 3 variants x u32 group (0 = none), 0x38 row in `0/0` (0x04 u8 Level) or 0, 0x3C u8 hex x, 0x3D u8 hex y, 0x3E not 0 for a battle on a hex,
+0x40 number of a flag and 0x41 mask (used by 0x141577100 with a row that the battle object holds; meaning unknown).
+The time (0x1412d4390) is 0 from 5:30, 1 from 9:30, 2 from 16:30, 3 from 19:00, with 432,000 clock units in an hour. A second set of limits (4:00, 7:00, 16:00, 19:00) exists for another argument. The variant is a random number at 0x119 of the object at +0x48 of the manager.
+`3/28`, 28 bytes, a group: 0x04 4 x u32 leaders (rows in `3/27`), 0x14 u16 item, 0x16 u8 its chance, 0x17 not 0 for 18 boss groups, 0x18 unknown, 0x1A limit of active enemies. The battle object holds a copy at 0x58, so the limit is at 0x72 there.
+`3/27`, 56 bytes, an enemy: 0x04 group, 0x08 row in `3/21`, 0x0C 6 x u32 rows in `3/25`, 0x24 6 x i16 angle in degrees (one of the six for each side of entry; 0x14156a9e0), 0x30 u16 number of the file with the data of the group,
+0x32 u8 chance to be there, 0x33 u8 chance to come back (dead enemies are listed at 0x14DC of the battle object, 6 bytes each, at most 500; 0x1414e0730 rolls on a change of map), 0x34 u8 switch, unknown.
+The file number is a place in the u16 table at 0x14174b0b0, which gives an entry from 22000 to 22225.
+`3/25`, 16 bytes, a start place: 0x04 map, 0x08 3 x i16 x, y, z.
+Choice (0x1412ce600): first the battles of active missions (0x1412ca440; `4/3`, 8 bytes: mission, battle), then `3/52` (0x04 battle, 0x08 <= story progress < 0x0C; chapter x 1000), then the first battle of the map that is in neither table and has
+no hex. The first two need the right hex and skip battles marked as done. In the arena (0x1412cdda0): `3/4` (0x05 rank, 0x06 fight, 0x08 group), otherwise one of three groups at 0x10 of `3/2` (row = rank). A fixed group number can replace all this.
+`4/0`, 132 bytes, a mission: title = text 107020 + row, description = 107225 + row, 0x04 and 0x08 story progress.
+
+Enemy AI. The AI object (constructor 0x14158b800, update 0x14159b7c0) is at 0xE08 of an enemy. It runs behaviour trees; the names of the nodes are in the RTTI (`ai::bt_enemy_condition`, `bt_enemy_action`, `bt_enemy_sensor`). In a node, vtable slot 2 is the
+action, slot 5 the test of a condition. 0x141599020 builds the normal tree, 0x141598870 the sensors. Special enemies override parts (Guercy, Lagerfelt, Garichan, JunkEater, Rebecca, Roen, GarbageGolem, StormWall, Kid, Norakaiko and others).
+Rights: 0x20D8 of the AI object is the wish (0 none, 1 attack, 2 move), 0x20D4 = no right needed, 0x20E4 counts its attacks. The enemy manager ([0x142544160]) has slots of 16 bytes from 0x94: enemy, seconds held, score, kind; 0x194 is the limit
+(0 or less: everyone may act), 0x198 is 16 while byte 0x15C of the main object is 2, else -1, and the greater one counts. 0x1415553c0 tests for a right to attack, 0x1415554c0 to move. 0x1415561a0 gives them out each frame, attack first:
+score = target score x (1 - distance to the controlled hero / 3000) x (1 - own attacks / (1 + attacks of all)); the target score is 100000 for a weapon with negative damage. A slot is free again after 6 s.
+Sensors: up to 10 targets of 0x50 bytes from 0x150 (kind: 6 hero, 3 enemy, 2 other object; 0x2C distance squared, 0x30 id, 0x34 seconds left: 10 for heroes, but kind 6 does not run out, 5 for enemies). 0x470 = 3000 squared is the radius.
+A grid at 0x4D8 (hero x 20 weapons, 8 bytes) holds whether a place to attack from can be reached (0x1415af630, one cell for each call).
+Target (0x141596a50, 0x14159b160). Heroes 0x141592050: 5000 / distance squared x (damage + status effects) x damage / health (scratch damage included) x 10 if it kills x 0.1 if farther than `3/36` 0x04 x `3/17` 0x28 (if above 0).
+Damage is 0x1415b11c0. If the target is not the controlled hero, other heroes in the area (`3/35` 0x14) are added. With `3/36` 0x13, minus the damage to other enemies and minus 10 x that to itself. Not reachable: -100000 / score; no bullets (0x48 of the weapon):
+x 0.000001. While byte 0x15C is 7 and the controlled hero attacks an enemy, and the attacking hero is in the list at 0xB50 of the choosing enemy (not worked out), for this hero also x max(1, `3/35` 0x28 / 10 x (1 - health of that enemy) x (1 + cos of the angle) / 2), x 10 if that enemy has less than 100 health. What `3/35` 0x28 is otherwise was not checked.
+Other enemies 0x141592db0: only negative damage, score = the greater of lost health / 10 and the healing. Itself 0x141593020: by chance, more often the more health is lost. Objects 0x141591950: not worked out.
+Order in the tree: without a target go to the last battle event, else the exit, else stand; then shield (0x14159b320), exit (0x1415978d0), item (0x14159a950), cover (0x141598030), distance (0x141599ac0), attack (0x14158ce00), order to hold a place (0x141590730),
+obstacle (0x141590360), chase (0x14158e200), stay away (0x14159b5e0), face (0x1415975d0), random walk (0x141599f30), stand. The bytes 0x20C8 to 0x20D2 of the AI object switch them: attack, item, cover, distance, hold, obstacle, chase, stay away, face, random walk, shield.
+Cover and random walk are off by default: CShocker turns cover on; the Antlion, Rebecca and Roen classes turn random walk on. Hold is on if `3/21` 0x68 is 1 (71 rows).
+Distance: `3/36` 0x13 not 0 and closer than 1.3 x `3/35` 0x14. Exit: every 60 s, the nearest exit, where each hero within 1000 of it makes the way count once more; it also has a health value of 0.2, but the test (0x14158f6d0) does not read it. What happens at the
+exit was not checked.
+
+`3/26`, 36 bytes: 0x08 row in `3/46` (as for worn items), 0x0C health, 0x14 2 x u16 items that drop (normal, rare), 0x18 2 x u8 their chances in percent.
+
+Drops in the program: 0x141555150 rolls both items: always at 100, otherwise chance x factor >= random 0 to 99. The factors are at 0x2C (normal) and 0x30 (rare) of the hit result that 0x14151f610 makes; the body keeps those of
+the last hit at 0xE78 and 0xE7C, a part at 0xB58 and 0xB5C. Normal = worn items (`1/2` 0x14) x `0/5` 0x14; rare = worn items x `0/5` 0x30 + combo. The combo counter is at 0x1464 of the battle object, set to 0 after 180 frames without a hit:
+0.03 + (hits - 150) x 0.004 x 0.03 from 150 to 399, 0.1 from 400.
+Smackdown: `3/21` 0x74 and 0x76 are u16 items (mostly 1259 and 1260, Silver Chip and Gold Chip). 0x1414fd270 rolls them for each hit, 0x141501970 counts them (at most 20 and 5), 0x1414fc750 lets them fall.
+The counted rolls use the best worn item factor (drops x smackdown) of the hits before, so the first hit gives nothing.
+
+`0/5`, terminal effects, 68 bytes, name = text 107852 + row, description = text 107877 + row (rows 1 to 25). 0x1412d6e80 multiplies the floats of all active effects: 0x0C experience, 0x10 rubies, 0x14 normal drops, 0x18 scratch recovery,
+0x1C status effects, 0x20 movement speed, 0x24 charge speed, 0x28 knockback, 0x2C encounters, 0x30 rare drops, 0x34 gravity in a knockback, 0x38 the other effects.
 `3/46` 0x04 is the hardness, -99 to 99; the info screen shows it plus 100, and marks the floats from 0x08 as weak (above 1) or resistant (below 1).
 
 `3/17`, weapons of enemies, 44 bytes: 0x0C row in `3/36`, 0x10 row in `3/35`, as for guns. `3/24` 0x18 (4 x u32) and `3/31` 0x0C and 0x10 are rows in it. `3/36` 0x04 is probably the range.
@@ -469,8 +512,24 @@ that is added at random, 0x2C the kind of hit (0 scratch, 1 direct; always that 
 
 Damage in the program: 0x141500b50 makes the amount: (0x08 + random x 0x0C) x factor of the shot x factor of the attacker (at 0xCB0 of the object; from `3/16` for enemies, and for some
 fights also `3/21` 0x04), rounded, at least 1. 0x14151f290 multiplies it by max(0, 1 - hardness x `3/14` 0x04 / 10000), by the resistance, by the `3/46` rows of active status effects, by the
-number at 0xB4 of the hit (normally 1), for machine guns by the level (`3/51` 0x0C), and mostly by a random 0.9 to 1.1. 0x14151f610 takes it from the health: scratch damage is also added
+number at 0xB4 of the hit (charge bonus, normally 1), for machine guns by the charge (`3/51` 0x0C), and mostly by a random 0.9 to 1.1. 0x14151f610 takes it from the health: scratch damage is also added
 to a second counter, and something dies only when health + counter is 0; direct damage clears the counter. Numbers are kept 0x1273 too high in memory.
-`3/51`, weapon levels, 56 bytes: 0x04 experience, 0x08 float HP break (handguns), 0x0C float damage (machine guns), 0x10 float, probably thrown items. The factor of the shot is not traced.
+
+`3/51`, 56 bytes, one row for each level. 0x04 experience: finds the weapon level. The floats are for the charge level on the target: 0x08 HP break (handguns), 0x0C damage (machine guns),
+0x10 knockdown (thrown items). 0x14 9 x u32 rows in `3/63`: 3 weapon types (handgun, machine gun, thrown) for each of the 3 heroes. Heroes are 0 Zephyr, 1 Leanne, 2 Vashyron
+(number at 0x6F0 of the object; the battle screen shows text 133110 + number: Z, L, V; the hero's row in `3/48` is number + 1). The charge level is the charge / 100 (0x141510c90).
+`3/63`, charge bonuses, 16 bytes: 0x04 float factor, 0x08 row in `3/57` that is multiplied into the status effects, 0x0C u8 chance in percent, 0x0D u8 type (0 knockdown, 1 penetration,
+2 damage, 3 stun, 4 full scratch, 5 ailment, 6 charge cancel, 7 hyper damage). The name of row N is N + 107902. 0x14150e210 rolls the chances and fills the multipliers of the hero (0xF98).
+`3/35` 0x20 is the chance to knock down in percent.
+
+`3/0`, status effects, 132 bytes, row = status + 1: 0x04 row in `3/14` (kind of damage), 0x08 row in `3/46` (factors for the damage taken), 0x0C time in 1/60 s, 0x10 u8 damage each second in percent of full health, 0x11 u8 1 direct, 0 scratch,
+0x14 float speed, 0x18 float charge speed, 0x1C float that divides a time in 0x1414fb9c0, 0x20 float whose use was not found. Status 0 to 5: poison, burning, freezing, electrocution, stun, oil; 12 speed, 13 to 17 half damage.
+`3/35` 0x34 is a row in `3/57` too: a chance for each status that the shot removes it.
+The state object (0xB60 of a fighter) has 24 bits at 0xEC, the times left from 0x18 and the times since the last damage from 0x78. 0x1414f9da0 runs each frame and subtracts the frame time
+(seconds x 60 x game speed, 0x1412f8da0). 0x14151ed50 rolls the chance: `3/57` float of the shot x bonus x target (`3/24` 0x54, row in `3/57`; for heroes the worn items). 0x14151f610 starts the time.
+
+The flags of the bonuses are at 0xBC to 0xC0 of the hit (penetration, stun, full scratch, charge cancel, hyper damage); 0x14151f610 reads them. Parts are found by direction, 0 to 15 around the enemy.
+Penetration adds direction + 8, hyper damage takes all 16. Stun is bit 4 at 0xEC of the state object, its time at 0x28; the 90 comes from `3/0` row 5, 0x0C. Charge cancel calls 0x141500560,
+which clears the list of targets with their charge. `3/24` 0x40 float factor for knockdown, 0x4C float chance for full scratch, 0x2A u8 1: a hit on the body does not stun.
 
 `3/13`, characters, 36 bytes: row number = model number, 0x14 alphabetical places.
