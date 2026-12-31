@@ -1,0 +1,512 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = id => document.getElementById(id);
+const ROWS = 400;                                   // rows shown at once; the search finds the rest
+const LARGE = 100000;                               // entries from here on are the high-resolution versions
+
+// ---- the 3D view ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+$('stage').append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2b2f36);
+const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9a9fa8, 3), sun);
+const camera = new THREE.PerspectiveCamera(40, 1, .1, 1000);
+const controls = new OrbitControls(camera, renderer.domElement);
+let grid = null, model = null, nodes = [], mixer = null, action = null, clip = null, rest = [];
+let busy = 0;                                       // number of the last click; answers to older clicks are dropped
+
+new ResizeObserver(() => {
+  const w = $('stage').clientWidth, h = $('stage').clientHeight;
+  if (!w || !h) return;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}).observe($('stage'));
+
+const timer = new THREE.Timer();
+renderer.setAnimationLoop(() => {
+  timer.update();
+  const step = Math.min(timer.getDelta(), .1);
+  if (film) showFilm(step);
+  else if (mixer && action) {
+    if (!action.paused) mixer.update(step * Number($('speed').value));
+    showTime();
+  }
+  follow();
+  if (!film?.camera || !$('game').checked) controls.update();
+  sun.position.copy(camera.position).sub(controls.target).normalize().add(new THREE.Vector3(.3, .6, 0));
+  if (model) draw();
+});
+
+// The game camera has 16:9 pictures: black bars fill the rest
+function draw() {
+  const w = $('stage').clientWidth, h = $('stage').clientHeight, game = Boolean(film?.camera) && $('game').checked;
+  const wide = game ? Math.min(w, h * 16 / 9) : w, high = game ? wide * 9 / 16 : h;
+  if (game) { renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h); renderer.setClearColor(0x000000, 1); renderer.clear(); }
+  renderer.setViewport((w - wide) / 2, (h - high) / 2, wide, high);
+  renderer.setScissor((w - wide) / 2, (h - high) / 2, wide, high);
+  renderer.setScissorTest(game);
+  if (Math.abs(camera.aspect - wide / high) > 1e-4) { camera.aspect = wide / high; camera.updateProjectionMatrix(); }
+  renderer.render(scene, camera);
+}
+
+// Walking and running really move the model: the camera goes along with the middle of the bones
+let bones = [], last = null;
+function follow() {
+  if (!model || !bones.length) return;
+  model.updateMatrixWorld();
+  const now = new THREE.Vector3(), p = new THREE.Vector3();
+  for (const b of bones) now.add(p.setFromMatrixPosition(b.matrixWorld));
+  now.divideScalar(bones.length).setY(0);
+  if (last && $('follow').checked) { p.subVectors(now, last); camera.position.add(p); controls.target.add(p); }
+  last = now;
+}
+
+// The box around the model. Maps have small signs far outside, which would make everything else tiny: they do not count.
+// Neither do empty meshes: people have over a hundred for the shapes of the mouth.
+function boxOfModel() {
+  const parts = [], middle = new THREE.Vector3(), all = new THREE.Box3();
+  model.traverse(o => { if (o.isMesh) { const b = new THREE.Box3().setFromObject(o, true); if (!b.isEmpty() && !b.min.equals(b.max)) parts.push(b); } });
+  const median = list => list.sort((a, b) => a - b)[list.length >> 1] ?? 0;
+  const centres = parts.map(b => b.getCenter(new THREE.Vector3()));
+  for (const k of 'xyz') middle[k] = median(centres.map(c => c[k]));
+  let skin = false;
+  model.traverse(o => { skin ||= o.isSkinnedMesh; });
+  const limit = !skin && parts.length > 20 ? 6 * median(centres.map(c => c.distanceTo(middle))) : Infinity;
+  parts.forEach((b, i) => { if (centres[i].distanceTo(middle) <= limit) all.union(b); });
+  return all;
+}
+
+function lookAtModel() {
+  camera.fov = 40;
+  const box = boxOfModel();
+  if (box.isEmpty()) box.set(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  const ball = box.getBoundingSphere(new THREE.Sphere()), r = Math.max(ball.radius, 1e-3);
+  const far = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
+  controls.target.copy(ball.center);
+  camera.position.copy(ball.center).add(new THREE.Vector3(.35, .2, 1).normalize().multiplyScalar(far));
+  camera.near = r / 500;
+  camera.far = far + r * 20;
+  camera.updateProjectionMatrix();
+  if (grid) { scene.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
+  const size = 10 ** Math.ceil(Math.log10(r * 2));
+  grid = new THREE.GridHelper(size, 10, 0x707782, 0x4a505a);
+  grid.position.set(ball.center.x, box.min.y, ball.center.z);
+  grid.visible = $('grid').checked;
+  scene.add(grid);
+}
+
+function clearModel() {
+  endFilm();
+  stopAnimation();
+  if (model) {
+    scene.remove(model);
+    model.traverse(o => {
+      o.geometry?.dispose();
+      o.skeleton?.dispose();
+      for (const m of [o.material ?? []].flat()) { m.map?.dispose(); m.map?.source.data?.close?.(); m.dispose(); }
+    });
+  }
+  model = null;
+  renderer.clear();
+}
+
+async function get(path) {
+  const r = await fetch('api/' + path);
+  if (!r.ok) {
+    const text = await r.text();
+    let message = text;
+    try { message = JSON.parse(text).error; } catch { /* plain text */ }
+    throw new Error(message);
+  }
+  return r;
+}
+
+async function showModel(n) {
+  const me = ++busy;
+  $('sound').hidden = true;
+  $('audio').pause();
+  say('Converting the model…');
+  try {
+    const data = await (await get('model/' + n)).arrayBuffer();
+    if (me !== busy) return;
+    const gltf = await new GLTFLoader().parseAsync(data, '');
+    const info = await (await get('info/' + n)).json();
+    if (me !== busy) return;
+    clearModel();
+    model = gltf.scene;
+    nodes = [];
+    for (const [o, where] of gltf.parser.associations) if (where?.nodes !== undefined && o.isObject3D) nodes[where.nodes] ??= o;
+    model.traverse(o => { o.frustumCulled = false; });
+    rest = nodes.map(o => o && [o.position.clone(), o.quaternion.clone(), o.scale.clone(), weightsOf(o)]);
+    scene.add(model);
+    setWireframe();
+    bones = [];
+    last = null;
+    model.traverse(o => { if (o.isSkinnedMesh && o.skeleton.bones.length > bones.length) bones = o.skeleton.bones; });
+    model.updateMatrixWorld(true);
+    lookAtModel();
+    $('about').textContent = `${info.triangles.toLocaleString('en')} triangles · ${info.file}`;
+    $('view').hidden = false;
+    const heroes = info.missing.some(x => x.startsWith('ZS')) && !info.clothes;
+    say(!info.missing.length ? '' : heroes ? 'The textures of the clothes are missing. Extract entry 61 too, then start the viewer again.'
+      : `${info.missing.length} textures are not in the extracted files near this model`);
+    const status = $('status').textContent;
+    showAnimations(n, []);
+    if (!status) say('Looking for animations…');
+    const list = await (await get('animations/' + n)).json();
+    if (me !== busy) return;
+    say(status);
+    showAnimations(n, list);
+  } catch (e) {
+    if (me === busy) { clearModel(); fail(e); }
+  }
+}
+
+const meshesOf = o => o.isMesh ? [o] : o.children.filter(c => c.isMesh && !nodes.includes(c));
+const weightsOf = o => meshesOf(o).find(m => m.morphTargetInfluences)?.morphTargetInfluences.slice();
+
+function setWireframe() {
+  model?.traverse(o => { for (const m of [o.material ?? []].flat()) m.wireframe = $('wire').checked; });
+}
+
+// ---- animations ----
+// The server sends the movement alone, as a .glb whose node numbers are those of the model.
+function readClip(data) {
+  const v = new DataView(data), size = v.getUint32(12, true);
+  const j = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 20, size))), bin = 28 + size;
+  const width = { SCALAR: 1, VEC3: 3, VEC4: 4 };
+  const numbers = i => {
+    const a = j.accessors[i], b = j.bufferViews[a.bufferView];
+    return new Float32Array(data, bin + (b.byteOffset ?? 0) + (a.byteOffset ?? 0), a.count * width[a.type]);
+  };
+  const tracks = [], anim = j.animations[0];
+  for (const c of anim.channels) {
+    const o = nodes[c.target.node], s = anim.samplers[c.sampler], t = numbers(s.input), x = numbers(s.output);
+    if (!o) continue;
+    if (c.target.path === 'weights') {
+      for (const m of meshesOf(o)) if (m.morphTargetInfluences) tracks.push(new THREE.NumberKeyframeTrack(m.uuid + '.morphTargetInfluences', t, x));
+    } else if (c.target.path === 'rotation') tracks.push(new THREE.QuaternionKeyframeTrack(o.uuid + '.quaternion', t, x));
+    else tracks.push(new THREE.VectorKeyframeTrack(o.uuid + (c.target.path === 'scale' ? '.scale' : '.position'), t, x));
+  }
+  return new THREE.AnimationClip('', -1, tracks);
+}
+
+function stopAnimation() {
+  if (mixer) { mixer.stopAllAction(); mixer.uncacheRoot(model); }
+  mixer = action = clip = null;
+  $('player').hidden = true;
+  if (!model) return;
+  nodes.forEach((o, i) => {
+    const r = rest[i];
+    if (!o || !r) return;
+    o.position.copy(r[0]); o.quaternion.copy(r[1]); o.scale.copy(r[2]);
+    if (r[3]) for (const m of meshesOf(o)) m.morphTargetInfluences?.splice(0, r[3].length, ...r[3]);
+  });
+}
+
+async function playAnimation(n, m) {
+  const me = ++busy;
+  say('Converting the animation…');
+  try {
+    const answer = await get(`animation/${n}/${m}`), data = await answer.arrayBuffer();
+    if (me !== busy) return;
+    stopAnimation();
+    clip = readClip(data);
+    mixer = new THREE.AnimationMixer(model);
+    action = mixer.clipAction(clip);
+    action.play();
+    $('time').max = clip.duration || 1;
+    $('play').textContent = 'Pause';
+    $('player').hidden = false;
+    say(answer.headers.get('X-Other-Bones') === '1' ? 'This movement was made for other bones; it may look wrong.' : '');
+  } catch (e) {
+    if (me === busy) { stopAnimation(); fail(e); }
+  }
+}
+
+function showAnimations(n, list) {
+  const ul = $('animations'), rows = [];
+  const pick = (b, run) => b.addEventListener('click', () => { mark(ul, b); run(); });
+  const still = row('No animation');
+  pick(still.firstChild, () => { ++busy; say(''); stopAnimation(); });
+  still.firstChild.setAttribute('aria-current', true);
+  rows.push(still);
+  let last = '';
+  const often = new Map();
+  for (const [, set, motion, own] of list) { const k = `${own} ${set} ${motion}`; often.set(k, (often.get(k) ?? 0) + 1); }
+  for (const [m, set, motion, own, entry] of list) {
+    const head = own ? 'Its own' : `Set ${set} (fits the bones)`;
+    if (head !== last) { const li = document.createElement('li'); li.className = 'head'; li.textContent = last = head; rows.push(li); }
+    const li = row(`Movement ${motion}`, often.get(`${own} ${set} ${motion}`) > 1 ? `entry ${entry}` : '');
+    pick(li.firstChild, () => playAnimation(n, m));
+    rows.push(li);
+  }
+  ul.replaceChildren(...rows);
+  document.querySelector('aside').hidden = !list.length;
+}
+
+function showTime() {
+  $('time').value = action.time;
+  $('clock').textContent = `${action.time.toFixed(2)} / ${clip.duration.toFixed(2)} s`;
+}
+
+$('play').addEventListener('click', () => {
+  if (film) return playFilm(film.paused);
+  action.paused = !action.paused;
+  $('play').textContent = action.paused ? 'Play' : 'Pause';
+});
+$('time').addEventListener('input', () => {
+  if (film) return seekFilm(Number($('time').value));
+  action.paused = true;
+  $('play').textContent = 'Play';
+  action.time = Number($('time').value);
+  mixer.update(0);
+});
+// Double-click: turn around this point
+renderer.domElement.addEventListener('dblclick', e => {
+  if (!model) return;
+  const r = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
+  const hit = ray.intersectObject(model, true)[0];
+  if (hit) controls.target.copy(hit.point);
+});
+$('reset').addEventListener('click', () => { if (model) { $('game').checked = false; lookAtModel(); } });
+$('grid').addEventListener('change', () => { if (grid) grid.visible = $('grid').checked; });
+$('wire').addEventListener('change', setWireframe);
+
+// ---- cutscenes ----
+// The sound is the clock: pictures and subtitles follow it. A scene without sound runs by itself.
+let film = null, sceneShown = -1, gridBefore = null;
+
+async function showScene(n) {
+  const me = ++busy, japanese = $('speech').value;
+  clearModel();
+  sceneShown = n;
+  $('view').hidden = document.querySelector('aside').hidden = $('sound').hidden = true;
+  $('audio').pause();
+  $('about').textContent = '';
+  try {
+    let state;
+    while (!(state = await (await get(`scene/${n}/${japanese}`)).json()).ready) {
+      if (me !== busy) return;
+      say(state.seconds === null ? 'Waiting until another scene is converted…' : `Converting the scene… ${state.seconds} s (this happens once and can take a minute or more)`);
+      await new Promise(r => setTimeout(r, 1000));
+      if (me !== busy) return;
+    }
+    say('Loading the scene…');
+    const file = i => get(`film/${n}/${japanese}/${i}`);
+    const [data, sound] = await Promise.all([file(0).then(r => r.arrayBuffer()), state.sound ? file(1).then(r => r.blob()) : null]);
+    if (me !== busy) return;
+    const gltf = await new GLTFLoader().parseAsync(data, '');
+    if (me !== busy) return;
+    const j = gltf.parser.json;
+    model = gltf.scene;
+    nodes = [];
+    rest = [];
+    bones = [];
+    for (const [o, where] of gltf.parser.associations) if (where?.nodes !== undefined && o.isObject3D) nodes[where.nodes] ??= o;
+    j.nodes.forEach((x, i) => {                     // lines and arrows that rof_scene.py adds for Blender
+      const name = j.meshes?.[x.mesh]?.name;
+      if (nodes[i] && (name === 'object' || name?.endsWith(' path') && x.name === name)) nodes[i].visible = false;
+    });
+    model.traverse(o => { o.frustumCulled = false; });
+    scene.add(model);
+    setWireframe();
+    mixer = new THREE.AnimationMixer(model);
+    if (gltf.animations[0]) { clip = gltf.animations[0]; action = mixer.clipAction(clip); action.play(); mixer.update(0); }
+    lookAtModel();
+    gridBefore = $('grid').checked;
+    grid.visible = $('grid').checked = false;
+    const eye = nodes[j.nodes.findIndex(x => x.name === 'camera on screen')] ?? null;
+    const audio = sound ? new Audio(URL.createObjectURL(sound)) : null;
+    if (audio) await new Promise(r => { audio.onloadedmetadata = audio.onerror = r; });
+    if (me !== busy) { if (audio) URL.revokeObjectURL(audio.src); return; }
+    film = { n, japanese, audio, camera: eye, time: 0, paused: true, length: Math.max(clip?.duration ?? 0, audio?.duration || 0), lines: [] };
+    $('time').max = film.length || 1;
+    $('language').replaceChildren(new Option('off', ''), ...state.languages.map(l => new Option(l)));
+    $('language').value = state.languages.includes(wanted) ? wanted : '';
+    $('view').hidden = $('player').hidden = $('film').hidden = $('game-label').hidden = false;
+    $('game-label').hidden = !eye;
+    $('follow-label').hidden = true;
+    $('game').checked = Boolean(eye);
+    say('');
+    await readSubtitles();
+    if (me === busy) playFilm(true);
+  } catch (e) {
+    if (me === busy) { clearModel(); fail(e); }
+  }
+}
+
+function endFilm() {
+  if (film?.audio) { film.audio.pause(); URL.revokeObjectURL(film.audio.src); }
+  film = null;
+  if (gridBefore !== null) $('grid').checked = gridBefore;
+  gridBefore = null;
+  $('film').hidden = $('subtitle').hidden = $('game-label').hidden = true;
+  $('follow-label').hidden = false;
+}
+
+async function playFilm(on) {
+  const f = film;
+  if (on && f.time >= f.length - .02) seekFilm(0);
+  f.paused = !on;
+  $('play').textContent = on ? 'Pause' : 'Play';
+  if (!f.audio) return;
+  f.audio.playbackRate = Number($('speed').value);
+  if (!on) return f.audio.pause();
+  if (f.time >= f.audio.duration) return;
+  try { await f.audio.play(); } catch (e) { if (f === film && e.name === 'NotAllowedError') playFilm(false); }   // the browser wants a click first
+}
+
+function seekFilm(t) {
+  film.time = t;
+  if (film.audio) film.audio.currentTime = Math.min(t, film.audio.duration);
+}
+
+function showFilm(step) {
+  const f = film, a = f.audio;
+  if (!f.paused) {
+    f.time += step * Number($('speed').value);
+    // the clock of the sound moves in small steps: only correct a real difference
+    if (a && !a.ended && !a.paused && Math.abs(a.currentTime - f.time) > .06) f.time = a.currentTime;
+    if (f.time >= f.length) { f.time = f.length; playFilm(false); }
+  }
+  if (action) { action.time = Math.min(f.time, clip.duration - 1e-4); mixer.update(0); }
+  if (f.camera && $('game').checked) {
+    f.camera.updateWorldMatrix(true, false);
+    f.camera.matrixWorld.decompose(camera.position, camera.quaternion, new THREE.Vector3());
+    const { view_frames: k, view_degrees: v } = f.camera.userData, now = f.time * 60;
+    let i = k.findLastIndex(x => x <= now), wide = v[Math.max(i, 0)];
+    if (i >= 0 && i + 1 < k.length) wide += (v[i + 1] - v[i]) * (now - k[i]) / (k[i + 1] - k[i]);
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(wide) / 2) * 9 / 16));
+    camera.near = 1;
+    camera.far = 100000;
+    camera.updateProjectionMatrix();
+  }
+  const text = f.lines.filter(l => l[0] <= f.time && f.time < l[1]).map(l => l[2]).join('\n');
+  if ($('subtitle').textContent !== text) $('subtitle').textContent = text;
+  $('subtitle').hidden = !text;
+  $('time').value = f.time;
+  $('clock').textContent = `${f.time.toFixed(1)} / ${f.length.toFixed(1)} s`;
+}
+
+const LANGUAGES = ['ja', 'en', 'fr', 'de', 'es', 'it', 'ko', 'zh-Hans', 'zh-Hant'];
+let wanted = 'en';
+async function readSubtitles() {
+  const f = film, l = $('language').value;
+  f.lines = [];
+  if (!l) return;
+  const text = await (await get(`film/${f.n}/${f.japanese}/${2 + LANGUAGES.indexOf(l)}`)).text();
+  if (f !== film || l !== $('language').value) return;
+  const seconds = t => { const [h, m, s] = t.replace(',', '.').split(':').map(Number); return h * 3600 + m * 60 + s; };
+  f.lines = text.trim().split(/\n\n+/).filter(Boolean).map(b => { const [, t, ...rows] = b.split('\n'); return [...t.split(' --> ').map(seconds), rows.join('\n')]; });
+}
+$('language').addEventListener('change', () => { wanted = $('language').value; readSubtitles().catch(fail); });
+$('speech').addEventListener('change', () => showScene(sceneShown));
+$('speed').addEventListener('change', () => { if (film?.audio) film.audio.playbackRate = Number($('speed').value); });
+$('full').addEventListener('click', () => document.fullscreenElement ? document.exitFullscreen() : document.querySelector('main').requestFullscreen().catch(() => say('The browser does not allow full screen here')));
+$('game').addEventListener('change', () => {          // the free camera starts where the game camera is, and turns around what is in front of it
+  if ($('game').checked) return;
+  camera.fov = 40;
+  camera.updateProjectionMatrix();
+  controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(300));
+});
+
+// ---- sounds ----
+let heard = 0;
+async function showSound(n, pair = 0) {
+  const me = ++busy;
+  heard = n;
+  clearModel();
+  $('view').hidden = document.querySelector('aside').hidden = true;
+  $('about').textContent = '';
+  $('audio').pause();
+  $('sound').hidden = true;
+  say('Converting the sound…');
+  try {
+    const r = await get(`sound/${n}/${pair}`), blob = await r.blob();
+    if (me !== busy) return;
+    URL.revokeObjectURL($('audio').src);
+    $('audio').src = URL.createObjectURL(blob);
+    $('pairs').hidden = r.headers.get('X-Channels') !== '4';
+    for (const b of $('pairs').children) b.setAttribute('aria-pressed', Number(b.dataset.pair) === pair);
+    $('sound').hidden = false;
+    say('');
+    $('audio').play().catch(() => {});             // the browser may want a click first
+  } catch (e) {
+    if (me === busy) fail(e);
+  }
+}
+for (const b of $('pairs').children) b.addEventListener('click', () => showSound(heard, Number(b.dataset.pair)));
+
+// ---- the list ----
+let items = [], kind = 'model', chosen = null;
+const say = text => { $('status').className = ''; $('status').textContent = text; };
+const fail = e => { $('status').className = 'error'; $('status').textContent = 'Not shown: ' + e.message; };
+const mark = (ul, b) => { ul.querySelector('[aria-current]')?.removeAttribute('aria-current'); b.setAttribute('aria-current', true); };
+const amount = n => n < 1e6 ? Math.ceil(n / 1e3) + ' kB' : (n / 1e6).toFixed(1) + ' MB';
+
+function row(text, small) {
+  const li = document.createElement('li'), b = document.createElement('button');
+  b.textContent = text;
+  if (small) { const s = document.createElement('small'); s.textContent = small; b.append(s); }
+  li.append(b);
+  return li;
+}
+const titleOf = i => i.kind === 'scene' ? `${i.name} · scene ${i.number}` : i.name || `${i.kind[0].toUpperCase()}${i.kind.slice(1)} ${i.kind === 'model' ? i.number : i.id}`;
+
+let scenesAsked = false, scenesHere = false;
+async function askScenes() {
+  scenesAsked = true;
+  const { scenes, scripts } = await (await get('scenes')).json();
+  if (!scripts) $('list').dataset.hint = 'No scripts in these folders. Extract them too: rof_pack.py --type script';
+  scenes.forEach(([script, number, name, seconds, who], n) => items.push({ n, kind: 'scene', number, name, seconds, who, large: false, text: `${name} ${number} ${script.toString(16).padStart(8, '0')} ${who}`.toLowerCase() }));
+  scenesHere = true;
+  showList();
+}
+
+function showList() {
+  if (kind === 'scene' && !scenesHere) {
+    $('list').replaceChildren();
+    $('count').textContent = 'Reading the scenes…';
+    if (!scenesAsked) askScenes().catch(e => { scenesAsked = false; fail(e); });
+    return;
+  }
+  const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean), large = $('large').checked;
+  const hits = items.filter(i => i.kind === kind && (kind === 'scene' || i.large === large) && words.every(w => i.text.includes(w)));
+  $('count').textContent = kind === 'scene' && $('list').dataset.hint || `${hits.length.toLocaleString('en')} ${kind === 'scene' ? 'scene' : 'file'}${hits.length === 1 ? '' : 's'}` + (hits.length > ROWS ? `, the first ${ROWS} are shown` : '');
+  $('list').replaceChildren(...hits.slice(0, ROWS).map(i => {
+    const where = i.entries?.slice(0, 3).join(', ') + (i.copies > 3 ? '…' : '');
+    const li = row(titleOf(i), kind === 'scene' ? `${Math.floor(i.seconds / 60)}:${String(Math.floor(i.seconds % 60)).padStart(2, '0')}${i.who && ' · ' + i.who}` : `${i.kind === 'model' && i.name ? i.number + ' · ' : ''}${amount(i.size)} · entry ${where}`), b = li.firstChild;
+    if (i === chosen) b.setAttribute('aria-current', true);
+    b.addEventListener('click', () => {
+      chosen = i;
+      mark($('list'), b);
+      document.querySelector('h1').textContent = titleOf(i);
+      ({ model: showModel, scene: showScene }[i.kind] ?? (n => showSound(n)))(i.n);
+    });
+    return li;
+  }));
+}
+$('search').addEventListener('input', showList);
+$('large').addEventListener('change', showList);
+for (const b of $('kinds').children) b.addEventListener('click', () => {
+  kind = b.dataset.kind;
+  for (const o of $('kinds').children) o.setAttribute('aria-pressed', o === b);
+  showList();
+});
+
+try {
+  items = (await (await get('list')).json()).map(([kind, number, name, size, entries, copies], n) => {
+    const id = number.toString(16).padStart(8, '0');
+    return { n, kind, number, name, size, entries, copies, id, large: entries[0] >= LARGE, text: `${name} ${number} ${kind === 'model' ? '' : id} ${entries.join(' ')}`.toLowerCase() };
+  });
+  if (!items.some(i => i.large)) $('large-label').hidden = true;
+  if (!items.some(i => !i.large)) $('large').checked = true;
+  showList();
+} catch (e) { fail(e); }

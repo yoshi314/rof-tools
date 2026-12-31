@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Resonance of Fate viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./three/three.module.js", "three/addons/": "./three/addons/"}}</script>
+<script type="module" src="viewer.js"></script>
+</head>
+<body>
+<nav>
+  <div id="kinds" role="group" aria-label="Kind of file">
+    <button data-kind="model" aria-pressed="true">Models</button>
+    <button data-kind="sound" aria-pressed="false">Sounds</button>
+    <button data-kind="voice" aria-pressed="false">Voices</button>
+    <button data-kind="scene" aria-pressed="false">Scenes</button>
+  </div>
+  <input id="search" type="search" placeholder="Name, number or entry" aria-label="Search">
+  <label id="large-label"><input id="large" type="checkbox"> high-resolution versions</label>
+  <p id="count"></p>
+  <ul id="list"></ul>
+</nav>
+<main>
+  <div id="stage"></div>
+  <div id="title"><h1>Choose a file on the left</h1><p id="about"></p></div>
+  <div id="view" hidden>
+    <button id="reset">Reset view</button>
+    <label id="game-label" hidden><input id="game" type="checkbox" checked> game camera</label>
+    <label id="follow-label"><input id="follow" type="checkbox" checked> follow</label>
+    <label><input id="grid" type="checkbox" checked> grid</label>
+    <label><input id="wire" type="checkbox"> wireframe</label>
+  </div>
+  <p id="subtitle" hidden></p>
+  <div id="player" hidden>
+    <button id="play">Pause</button>
+    <input id="time" type="range" min="0" max="1" step="any" value="0" aria-label="Position">
+    <output id="clock"></output>
+    <label>speed <select id="speed"><option>0.25<option>0.5<option selected>1<option>2</select></label>
+    <span id="film" hidden>
+      <label>speech <select id="speech"><option value="0">English<option value="1">Japanese</select></label>
+      <label>subtitles <select id="language"></select></label>
+      <button id="full">Full screen</button>
+    </span>
+  </div>
+  <div id="sound" hidden>
+    <div id="pairs" hidden><button data-pair="0" aria-pressed="true">Recording 1</button><button data-pair="1" aria-pressed="false">Recording 2</button></div>
+    <audio id="audio" controls></audio>
+  </div>
+  <p id="status" role="status"></p>
+</main>
+<aside hidden>
+  <h2>Animations</h2>
+  <ul id="animations"></ul>
+</aside>
+</body>
+</html>

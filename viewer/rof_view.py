@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Look at extracted Resonance of Fate models, animations, sounds and cutscenes in a web browser.
+
+usage: rof_view.py DIR... [--port 8000] [--names models.csv] [--archive 0000.bin] [--scenes DIR]
+
+DIR is a folder that rof_pack.py --extract wrote, or a folder that holds several of them. It must contain files.csv.
+Open the address that is printed in a browser; stop the viewer with Ctrl+C. Only this computer can reach it.
+Files are converted when you click them. Only cutscenes are written to disk, because they take up to a minute or more: they go to the folder
+--scenes (viewer/scenes if you leave it out). A folder that rof_scene.py --all wrote can be used too. Cutscenes are read from the archive,
+which is looked for next to the scripts if --archive does not tell where it is. The names come from files.csv; --names reads them from the
+models.csv of rof_tables.py instead. Needs numpy, and Pillow for textures.
+"""
+import argparse, collections, csv, functools, http.server, io, json, os, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time, wave
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import numpy as np
+import rof_audio, rof_faa, rof_fsa, rof_pack, rof_scene, rof_script, rof_text
+
+ID = re.compile(r'_([0-9a-f]{4})([0-9a-f]{4})\.bin$')
+FOLDER = re.compile(r'\d+_[0-9a-f]{8}_([0-9a-f]{4})([0-9a-f]{4})$')
+MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
+KINDS = ('model', 'sound', 'voice')
+LANGS = rof_text.LANGS
+LARGE = 100000                                                          # added to the entry number for the high-resolution version
+COSTUMES = 61                                                           # entry with the textures of the heroes' clothes; 100061 in high resolution
+DIFFER = .25                                                            # share of bone offsets that may differ. Measured: up to .19 for the right model, .62 and more for others
+HEROES = (range(500, 600), range(1000, 1100), range(1500, 1600))        # numbers of the heroes' models and movements
+ERRORS = (rof_faa.FaaError, rof_fsa.FsaError, rof_audio.AudioError, OSError, struct.error, ValueError, IndexError, KeyError, rof_scene.SceneError, rof_script.ScriptError)
+
+
+class Item:
+    """One thing in the list. The archive holds many files several times: paths and entries have all the copies."""
+    def __init__(self, kind, number, size, name):
+        self.kind, self.number, self.size, self.name = kind, number, size, name
+        self.paths, self.entries = [], set()
+
+
+def listings(folders):
+    for d in folders:
+        found = [d] if os.path.isfile(os.path.join(d, 'files.csv')) else [e.path for e in sorted(os.scandir(d), key=lambda e: e.name) if e.is_dir() and os.path.isfile(os.path.join(e.path, 'files.csv'))]
+        if not found:
+            raise SystemExit(f'rof_view: no files.csv in {d}. Extract the files with rof_pack.py --extract first')
+        yield from found
+
+
+class Library:
+    def __init__(self, folders, names=None):
+        self.items, self.sets = [], collections.defaultdict(list)       # sets: (entry, number) -> [animation]
+        self.motions = []                                              # [(path, motion, number, size)]
+        self.clothes = collections.defaultdict(list)                   # entry -> [texture file]
+        self.scripts = {}                                              # id -> file
+        known, seen = {}, set()
+        for d in listings(folders):
+            real = os.path.realpath(d)
+            with open(os.path.join(d, 'files.csv'), newline='', encoding='utf-8') as f:
+                for x in csv.DictReader(f):
+                    p, kind = x['file'], x['kind']
+                    if kind not in (*KINDS, 'animation', 'texture', 'script'):
+                        continue
+                    path = os.path.join(d, *p.split('/'))
+                    if (real, p) in seen:                              # the same folder given twice
+                        continue
+                    seen.add((real, p))
+                    top = p.split('/')[0].removesuffix('.bin')
+                    entry = int(top) if top.isdigit() else int(b) if (b := os.path.basename(os.path.abspath(d))).isdigit() else 0
+                    if kind == 'script':
+                        if (i := rof_scene.script_id(p)) is not None:
+                            self.scripts.setdefault(i, path)
+                        continue
+                    if kind == 'texture':
+                        if entry % LARGE == COSTUMES:
+                            self.clothes[entry].append(path)
+                        continue
+                    m = ID.search(p)
+                    if kind == 'animation':
+                        if m:
+                            self.sets[entry, int(m[2], 16)].append(len(self.motions))
+                            self.motions.append((path, int(m[1], 16), int(m[2], 16), int(x['size'])))
+                        continue
+                    name = rof_pack.name_of(os.path.abspath(path).replace(os.sep, '/'), kind, names) if names is not None else x.get('name') or ''
+                    if m and kind == 'model':
+                        number = int(m[2], 16)
+                        key = kind, m[0], int(x['size']), rof_pack.is_map('/' + p)
+                    else:                                              # sounds: the whole id, or the entry if there is none
+                        number = int(m[1] + m[2], 16) if m else entry
+                        key = kind, m[0] if m else p, int(x['size']), entry
+                    if key not in known:
+                        known[key] = Item(kind, number, int(x['size']), name)
+                        self.items.append(known[key])
+                    known[key].paths.append(path)
+                    known[key].entries.add(entry)
+                    known[key].name = known[key].name or name
+        self.people = {(e, i.number) for i in self.items if i.kind == 'model' for e in i.entries}     # a set with the number of a model in its entry is for that model
+        self.scenes, self.scenes_read = [], threading.Event()
+        self.items.sort(key=lambda i: (KINDS.index(i.kind), not i.name, i.name.lower(), i.number, min(i.entries), i.size))
+        self.lock = threading.RLock()                                  # one conversion at a time
+
+    def listing(self):
+        return [[i.kind, i.number, i.name, i.size, sorted(i.entries)[:20], len(i.paths)] for i in self.items]
+
+    # ---- cutscenes ----
+    def read_scenes(self):
+        """Fill self.scenes with (script id, number of the scene, title, seconds, who is in it). Takes a few seconds."""
+        try:
+            maps, who, out = {}, {}, []
+            for i in self.items:
+                if i.kind == 'model' and rof_pack.is_map('/' + '/'.join(i.paths[0].replace(os.sep, '/').split('/')[-2:])):
+                    maps.setdefault(i.number, i.name)
+                elif i.kind == 'model' and i.name:
+                    who.setdefault(i.number, i.name.split(' / ')[0])
+            for script, path in sorted(self.scripts.items()):
+                try:
+                    found = rof_scene.scenes(read(path, rof_script.Script))
+                except ERRORS:
+                    continue
+                for n, s in enumerate(found, 1):
+                    models = [int(x[6:], 16) for w in s.objects() if (x := s.names.get(w, '')).startswith('model ')]
+                    people = dict.fromkeys(who[m & 0xFFFF] for m in models if m >> 16 == 0 and m in who)
+                    out.append((script, n, maps.get(script) or 'map %d' % script, s.length / 60, ', '.join(people)))
+            self.scenes = out
+        finally:
+            self.scenes_read.set()
+
+    # ---- models ----
+    @functools.lru_cache(4)
+    def model(self, n):
+        """(Fsa, Body, glTF nodes, the .glb, textures that were not found)"""
+        item = self.items[n]
+        F = read(item.paths[0], rof_fsa.Fsa)
+        G = rof_faa.Glb()
+        body = rof_faa.add_model(G, F, self.textures_for(F, item))
+        s = io.BytesIO()
+        G.save(s)
+        return F, body, G.j['nodes'], s.getvalue(), [x for x in body.missing if '@' not in x]
+
+    @functools.lru_cache(2)
+    def clothes_with(self, entry):
+        """{texture id: file}. Clothes come in several colours with the same ids; the first is taken."""
+        found = {}
+        for p in sorted(self.clothes[entry], key=lambda p: (os.path.basename(p).startswith('part'), p)):
+            try:
+                for k in rof_fsa.textures(read(p, rof_fsa.Fsa)):
+                    found.setdefault(k, p)
+            except ERRORS:
+                pass
+        return found
+
+    def textures_for(self, F, item):
+        """Files near the model, or with the heroes' clothes, that hold the textures it lacks"""
+        path = item.paths[0]
+        have = set(rof_fsa.textures(F))
+        want = {k for keys in rof_fsa.materials(F).values() for k in keys if k and k not in have and '@' not in rof_fsa.texture_name(k)}
+        found, folder = [], os.path.dirname(path)
+        for d in (folder, os.path.dirname(folder)):
+            for p in sorted(rof_pack.files_in(d))[:400] if want and any(os.path.abspath(d).startswith(t + os.sep) for t in self.roots) else ():
+                if want and p != path and rof_pack.identify(p)[0] in ('model', 'texture'):
+                    try:
+                        other = read(p, rof_fsa.Fsa)
+                        if want & set(rof_fsa.textures(other)):
+                            found.append(other)
+                            want -= set(rof_fsa.textures(other))
+                    except ERRORS:
+                        pass
+        for entry in (COSTUMES + LARGE, COSTUMES) if min(item.entries) >= LARGE else (COSTUMES,):
+            if want and self.clothes[entry]:
+                known = self.clothes_with(entry)
+                found += [read(p, rof_fsa.Fsa) for p in sorted({known[k] for k in want if k in known})]
+                want -= set(known)
+        return found
+
+    @functools.lru_cache(64)
+    def animations(self, n):
+        """[(motion list number, set, motion, own, entry)] of the animations that belong to a model, or fit its bones"""
+        item, F = self.items[n], self.model(n)[0]
+        bones = {}
+        for x in F.nodes():
+            bones.setdefault(x['name'], (x['flags'] & 0xFFFF == 0x202 and x['parent'] is not None, np.array(struct.unpack_from('<3f', F.b, x['off'] + 0x60))))
+        folders = {os.path.dirname(p) for p in item.paths}
+        hero = next((r for r in HEROES if item.number in r), ())
+        out, seen, fit, plan, near = [], set(), {}, [], collections.defaultdict(list)     # fit: set number -> does it fit this model
+        for (entry, number), motions in sorted(self.sets.items()):
+            named = [m for m in motions if (f := FOLDER.search(os.path.dirname(self.motions[m][0]))) and f[1] in ('ffff', 'fffe')]
+            own = [m for m in motions if os.path.dirname(self.motions[m][0]) in folders or m in named and number == item.number]
+            rest = [m for m in motions if m not in own and m not in named] if (entry in item.entries or number in hero) and (entry, number) not in self.people else []
+            near[number] += rest
+            plan.append((entry, number, own, rest))
+        for entry, number, own, rest in plan:
+            if rest and number not in fit:
+                fit[number] = self.fits(bones, near[number])
+            for m in own + (rest if fit.get(number) else []):
+                key = motion, _, _ = self.motions[m][1:]
+                if key not in seen:
+                    seen.add(key)
+                    out.append((m, number, motion, m in own, entry))
+        return sorted(out, key=lambda x: (not x[3], x[1], x[2], x[4]))
+
+    def fits(self, bones, motions):
+        """Whether an animation was made for these bones: the offsets from bone to bone agree"""
+        # Some files of a set are for other bones or move too few: six of different sizes are tried, the small ones first
+        some = sorted({self.motions[m][1:]: m for m in motions}.values(), key=lambda m: self.motions[m][3])
+        for m in sorted({some[i * (len(some) - 1) // 5] for i in range(6)}, key=lambda m: self.motions[m][3]):
+            moved, hit, off = self.compare(bones, m)
+            if off is not None and hit >= .3 * moved and off <= DIFFER:
+                return True
+        return False
+
+    def compare(self, bones, m):
+        """(bones that move, those that the model has, share of offsets that differ or None if there are too few)"""
+        try:
+            A = self.animation_file(m)
+        except ERRORS:
+            return 0, 0, None
+        moved = hit = 0
+        off = []
+        for name, _, tracks in A.nodes:
+            T = [t for t in tracks if rof_faa.usable(t)]
+            if not T:
+                continue
+            moved += 1
+            if name in bones:
+                hit += 1
+                fixed, rest = bones[name]
+                p = next((t for t in T if t.target == 5 and t.role == 4), None)
+                if fixed and p:
+                    off.append(np.abs(p.sample([0.])[0, :3] - rest).max() > .1 + .02 * np.abs(rest).max())
+        return moved, hit, float(np.mean(off)) if len(off) > 4 else None
+
+    @functools.lru_cache(256)
+    def animation_file(self, m):
+        return read(self.motions[m][0], rof_faa.Faa)
+
+    def animation(self, n, m):
+        """The movement alone, as .glb without meshes, and whether it is for other bones. Its node numbers are those of the model's .glb."""
+        F, body, nodes, _, _ = self.model(n)
+        G = rof_faa.Glb()
+        G.j['nodes'] = nodes
+        info = rof_faa.add_animations(G, F, body, [('%d' % m, self.animation_file(m))])
+        if not G.j.get('animations'):
+            raise ValueError('this animation does not move the model')
+        G.j['nodes'] = []
+        s = io.BytesIO()
+        G.save(s)
+        return s.getvalue(), info[0][5]
+
+    # ---- sounds ----
+    def sound(self, n, pair):
+        s = read(self.items[n].paths[0], rof_audio.Sound)
+        v = s.pcm()
+        if s.channels == 4:                                            # two stereo recordings, not one with four speakers
+            v = v[:, 2 * pair:2 * pair + 2]
+        f = io.BytesIO()
+        with wave.open(f, 'wb') as w:
+            w.setnchannels(v.shape[1])
+            w.setsampwidth(2)
+            w.setframerate(s.rate)
+            w.writeframes(np.ascontiguousarray(v, '<i2').tobytes())
+        return f.getvalue(), s.channels
+
+
+class Studio:
+    """Converts cutscenes with rof_scene.py, each in a process of its own, and keeps them in a folder"""
+    def __init__(self, library, archive, folder):
+        self.library, self.archive, self.folder = library, archive, os.path.abspath(folder)
+        self.lock, self.turn = threading.Lock(), threading.Semaphore(2)     # a scene can need 2 GB of memory
+        self.jobs, self.running, self.closed = {}, set(), False        # jobs: (scene, Japanese) -> {start, error}
+
+    def base(self, n, japanese):
+        """The files of a scene without their extension. rof_scene.py --all uses the same names."""
+        script, number = self.library.scenes[n][:2]
+        return os.path.join(self.folder, *(['ja'] if japanese else []), '%08x_scene%02d' % (script, number))
+
+    def files(self, n, japanese):
+        """[.glb, .wav, subtitles in each language], None for those that do not exist"""
+        b = self.base(n, japanese)
+        srt = [b + '.%s.srt' % l for l in LANGS]
+        if not any(map(os.path.isfile, srt)):
+            srt = [b + '.srt' if l == 'en' else '' for l in LANGS]     # written with one language only
+        return [f if os.path.isfile(f) else None for f in (b + '.glb', b + '.wav', *srt)]
+
+    def status(self, n, japanese):
+        """Start the conversion if it is needed, and tell how far it is"""
+        f = self.files(n, japanese)
+        with self.lock:
+            job = self.jobs.get((n, japanese))
+            if job and job['error']:
+                del self.jobs[n, japanese]                             # the next click tries again
+                raise ValueError(job['error'])
+            if f[0] and not job:
+                return {'ready': True, 'sound': bool(f[1]), 'languages': [l for l, x in zip(LANGS, f[2:]) if x]}
+            if not job:
+                if not os.path.isfile(self.archive):
+                    raise ValueError(f'the archive {self.archive} is not there. Start the viewer with --archive')
+                job = self.jobs[n, japanese] = {'start': None, 'error': ''}
+                threading.Thread(target=self.work, args=(n, japanese, job), daemon=True).start()
+            return {'ready': False, 'seconds': None if job['start'] is None else round(time.monotonic() - job['start'])}
+
+    def work(self, n, japanese, job):
+        tmp = child = None
+        try:
+            with self.turn:
+                b = self.base(n, japanese)
+                os.makedirs(os.path.dirname(b), exist_ok=True)
+                tmp = tempfile.mkdtemp(prefix='unfinished_', dir=os.path.dirname(b))
+                script, number = self.library.scenes[n][:2]
+                with self.lock:
+                    if self.closed:
+                        return
+                    job['start'] = time.monotonic()
+                    child = subprocess.Popen([sys.executable, rof_scene.__file__, self.library.scripts[script], '--scene', str(number), '--glb', os.path.join(tmp, os.path.basename(b) + '.glb'),
+                                              '--models', self.archive, '--speech', 'ja' if japanese else 'en', '--subtitles', *LANGS],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                    self.running.add(child)
+                text = child.communicate()[0].decode('utf-8', 'replace').strip()
+                if child.returncode:
+                    raise ValueError(text.split('\n')[-1] or 'rof_scene.py was stopped')
+                for f in sorted(os.listdir(tmp), key=lambda f: f.endswith('.glb')):    # the .glb last: it shows that the scene is complete
+                    os.replace(os.path.join(tmp, f), os.path.join(os.path.dirname(b), f))
+            with self.lock:
+                del self.jobs[n, japanese]
+        except (OSError, ValueError) as x:
+            job['error'] = str(x)
+        finally:
+            self.running.discard(child)
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for c in list(self.running):
+                try:
+                    os.killpg(c.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        for _ in range(50):                                            # the threads remove their unfinished folders
+            if not self.running:
+                break
+            time.sleep(.1)
+
+
+def read(path, kind):
+    with open(path, 'rb') as f:
+        return kind(f.read())
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        host = self.headers.get('Host', '').rsplit(':', 1)[0]
+        if host not in ('127.0.0.1', 'localhost'):                     # other web sites must not read the files through the browser
+            return self.answer(403, 'text/plain', b'Use http://127.0.0.1')
+        if self.headers.get('Sec-Fetch-Site') == 'cross-site' and self.path.startswith('/api/'):
+            return self.answer(403, 'text/plain', b'only for the viewer itself')
+        path = self.path.split('?')[0]
+        try:
+            if path.startswith('/api/'):
+                return self.api(path[5:].split('/'))
+            if path == '/':
+                path = '/index.html'
+            if path not in STATIC:
+                return self.answer(404, 'text/plain', b'not found')
+            with open(STATIC[path], 'rb') as f:
+                self.answer(200, MIME[os.path.splitext(path)[1]], f.read())
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True                               # the browser went on to something else
+        except ERRORS as x:
+            self.answer(500, 'application/json', json.dumps({'error': str(x) or type(x).__name__}).encode())
+
+    def api(self, part):
+        L = self.server.library
+        what, *numbers = part
+        shape = {'list': 0, 'model': 1, 'info': 1, 'animations': 1, 'animation': 2, 'sound': 2, 'scenes': 0, 'scene': 2, 'film': 3}.get(what)
+        if shape != len(numbers) or not all(re.fullmatch(r'\d{1,9}', x) for x in numbers):
+            return self.answer(404, 'text/plain', b'not found')
+        numbers = [int(x) for x in numbers]
+        if what in ('scenes', 'scene', 'film'):
+            return self.scene(what, *numbers)
+        if numbers and not (numbers[0] < len(L.items) and (L.items[numbers[0]].kind == 'model') == (what != 'sound')):
+            return self.answer(404, 'text/plain', b'not found')
+        if what == 'animation' and numbers[1] >= len(L.motions) or what == 'sound' and numbers[1] > 1:
+            return self.answer(404, 'text/plain', b'not found')
+        if what == 'list':
+            return self.answer(200, 'application/json', json.dumps(L.listing(), separators=(',', ':')).encode())
+        with L.lock:
+            if what == 'model':
+                kind, data = 'model/gltf-binary', L.model(*numbers)[3]
+            elif what == 'info':
+                kind, data = 'application/json', json.dumps({'file': L.items[numbers[0]].paths[0], 'missing': L.model(*numbers)[4], 'clothes': any(L.clothes.values()), 'triangles': L.model(*numbers)[1].tris}).encode()
+            elif what == 'animations':
+                kind, data = 'application/json', json.dumps(L.animations(*numbers)).encode()
+            elif what == 'animation':
+                data, other = L.animation(*numbers)
+                return self.answer(200, 'model/gltf-binary', data, {'X-Other-Bones': str(int(other))})
+            else:
+                data, channels = L.sound(*numbers)
+                return self.answer(200, 'audio/wav', data, {'X-Channels': str(channels)})
+        self.answer(200, kind, data)
+
+    def scene(self, what, n=0, japanese=0, file=0):
+        L, studio = self.server.library, self.server.studio
+        L.scenes_read.wait()
+        if what == 'scenes':
+            return self.answer(200, 'application/json', json.dumps({'scenes': L.scenes, 'scripts': len(L.scripts)}).encode())
+        if n >= len(L.scenes) or japanese > 1 or file > 1 + len(LANGS):
+            return self.answer(404, 'text/plain', b'not found')
+        if what == 'scene':
+            return self.answer(200, 'application/json', json.dumps(studio.status(n, japanese)).encode())
+        path = studio.files(n, japanese)[file]
+        if not path:
+            return self.answer(404, 'text/plain', b'not found')
+        with open(path, 'rb') as f:                                    # .glb: file 0, .wav: 1, then the subtitles in the order of LANGS
+            self.answer(200, ('model/gltf-binary', 'audio/wav', 'text/plain; charset=utf-8')[min(file, 2)], None, {'Content-Length': str(os.fstat(f.fileno()).st_size)})
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def answer(self, code, kind, data, more={}):
+        self.send_response(code)
+        for k, v in {'Content-Type': kind, 'Content-Length': str(len(data or b'')), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', **more}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+STATIC = {'/' + os.path.relpath(os.path.join(d, f), HERE).replace(os.sep, '/'): os.path.join(d, f)
+          for d, _, files in os.walk(HERE) for f in files if os.path.splitext(f)[1] in MIME}
+
+
+def main():
+    p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1])
+    p.add_argument('folders', nargs='+')
+    p.add_argument('--port', type=int, default=8000)
+    p.add_argument('--names')
+    p.add_argument('--archive', default=os.path.join(os.path.dirname(HERE), '0000.bin'))
+    p.add_argument('--scenes', default=os.path.join(HERE, 'scenes'))
+    a = p.parse_args()
+    for d in a.folders:
+        if not os.path.isdir(d):
+            p.error(f'{d} is not a folder')
+    L = Library(a.folders, rof_pack.read_names(a.names) if a.names else None)
+    L.roots = [os.path.abspath(d) for d in a.folders]
+    if not L.items and not L.scripts:
+        raise SystemExit('rof_view: there are no models, sounds or scripts in these folders')
+    try:
+        s = http.server.ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
+    except OSError as x:
+        raise SystemExit(f'rof_view: port {a.port}: {x.strerror}. Choose another one with --port')
+    s.library, s.daemon_threads = L, True
+    s.studio = Studio(L, a.archive, a.scenes)
+    threading.Thread(target=L.read_scenes, daemon=True).start()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    count = collections.Counter(i.kind for i in L.items)
+    print(', '.join(f'{count[k]} {k}s' for k in KINDS) + f', {len(L.scripts)} scripts and {len(L.motions)} animations.\nOpen http://127.0.0.1:{s.server_port} in a browser. Stop with Ctrl+C.', flush=True)
+    try:
+        s.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        s.studio.close()
+
+
+if __name__ == '__main__':
+    main()

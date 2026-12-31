@@ -35,6 +35,7 @@ The scripts only read the archive. They never change it, never run the game, and
 | `rof_cloth.py` | Moves cloth and hair by the game's physics. `rof_scene.py` uses it; by itself it lists what is simulated in a model | model `.bin` | text |
 | `rof_text.py` | Reads dialogue, menus, item names and credits in nine languages | text `.bin` | text or `.csv` |
 | `rof_tables.py` | Writes items, recipes, enemies, character names and all number tables of entry 20 | `0000.bin` | `.csv` |
+| `viewer/rof_view.py` | Shows extracted models, animations, sounds and cutscenes in a web browser | folder that `rof_pack.py --extract` wrote, and `0000.bin` for cutscenes | web page |
 | `rof_slz.py` | Decompresses a single `.slz` file. `rof_pack.py --unpack` does this for you, so you rarely need it | `.slz` | unpacked file |
 
 `rof_slz.c` is the source of `librofslz.so`, and `rof_cloth.c` that of `librofcloth.so`. `rof_glyphs.txt` is the character table that `rof_text.py` needs. Run any script with `--help` to see its options.
@@ -89,6 +90,46 @@ Then for example `grep "Assault Wolf" out/22005/files.csv` finds the model. To a
 
 The largest kinds, in GB without and with the high-resolution versions: models 10 and 107, text 6 and 11 (it includes the fonts),
 textures 1.5 and 7, sounds 2 and 3.
+
+## Look at the files in a browser
+
+The viewer in the folder `viewer` shows models with their textures and animations, and plays sounds, music, voices and cutscenes.
+
+**The CSV files must exist first.** The viewer does not make them itself:
+
+- `models.csv` has the names of characters, enemies, weapons and maps. `rof_tables.py` writes it. Without it everything works, but the list shows only numbers.
+- `files.csv` tells the viewer which files there are. `rof_pack.py --extract` writes it into the output folder, with the names if you give `--names models.csv`.
+  Without it the viewer does not start.
+
+So run the commands in this order:
+
+```sh
+python3 rof_tables.py 0000.bin out/names
+python3 rof_pack.py 0000.bin --extract out/all --normal-only --type model animation texture sound voice script --names out/names/models.csv
+python3 viewer/rof_view.py out/all
+```
+
+`rof_tables.py` never overwrites files: if it says `File exists`, that folder has its tables already. Go on with the next command, or give a new folder.
+If you extracted before without `script` or without names, run the second command again: files that are there are kept, and `files.csv` is written anew.
+
+Open the address that it prints, http://127.0.0.1:8000, and stop the viewer with Ctrl+C. `--port` changes the last number. For a first look a few entries are
+enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer with `out`. Entry 61 has the textures of the heroes' clothes (models in 52, 55 and 58).
+
+- Search by name, number or entry. Copies of a file are shown once. The names come from `files.csv`; to use a newer `models.csv`, add `--names out/names/models.csv`.
+- Left mouse button: turn. Wheel: zoom. Right button: move. Double-click: turn around this point, useful in maps.
+- Walking and running move the model; "follow" takes the camera along.
+- Animations under "Its own" lie in the folder of the model or have its number. The others are from the same entry, or for heroes from their number range, and are shown because
+  their bones fit: the lengths of the bones agree. Numbers are all the game files say about a movement.
+- Four-channel music has two recordings; the buttons switch between them.
+- Cutscenes play with the camera, sound and subtitles of the game. "game camera" off lets you look around while the scene runs. Speech is English or Japanese,
+  subtitles are in nine languages. The search also finds the people in a scene.
+- The first time, a cutscene has to be converted, which takes from 15 seconds to some minutes. The result is kept in `viewer/scenes` (50 to 150 MB for most scenes), or in the
+  folder that you give with `--scenes`. If you already have all scenes from `rof_scene.py --all out/scenes`, start the viewer with `--scenes out/scenes`. You can
+  delete the folder at any time; do so if a newer version of the scripts makes better scenes.
+- Cutscenes are read from `0000.bin` in this folder; `--archive` gives another place.
+- The viewer converts other files when you click them and writes nothing else to disk. Only your own computer can reach it. It works without the internet: `viewer/three` holds
+  the needed files of [three.js](https://threejs.org) 0.188.0 (MIT licence, see `viewer/three/LICENSE`).
+- The light is simple, and water and glow are only similar to the game, as in the `.glb` files. Outside cutscenes, voices have no moving face; use `rof_faa.py --voice` for that.
 
 ## Extracting assets, in order
 

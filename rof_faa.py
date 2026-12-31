@@ -374,7 +374,13 @@ def add_model(G, F, also=(), parent=None, known=None):
 
 def write_glb(F, anims, out, also=(), fps=60., voices=()):
     """anims: [(name, Faa)]. Returns statistics."""
-    G = Glb(); J = G.j; body = add_model(G, F, also); nodes = body.nodes; morphed = body.morphed
+    G = Glb(); body = add_model(G, F, also); info = add_animations(G, F, body, anims, fps, voices)
+    G.save(out)
+    return body.tris, body.missing, info, body.shapes
+
+def add_animations(G, F, body, anims, fps=60., voices=()):
+    """Add animations for a model whose glTF nodes are the first ones in G. Returns statistics."""
+    J = G.j; nodes = body.nodes; morphed = body.morphed
     byname = collections.defaultdict(list); info = []
     for i, n in enumerate(nodes): byname[n['name']].append(i)
     for name, A in anims:
@@ -423,8 +429,7 @@ def write_glb(F, anims, out, also=(), fps=60., voices=()):
         J.setdefault('animations', []).append(dict(name=name, channels=ch, samplers=sm))
         lost = [k for k in W if k not in done and np.abs(W[k]).max() > 0]
         info.append((name, n, 0, 0, len(ch), False, len(done), len(lost)))
-    G.save(out)
-    return body.tris, body.missing, info, body.shapes
+    return info
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1])
