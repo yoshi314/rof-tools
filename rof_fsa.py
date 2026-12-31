@@ -334,6 +334,24 @@ class Fsa:
                 o += size
         return r
 
+    def ripples(self):
+        """The water ripples (meshWave) that the game draws into a texture: [(node number, texture id)]."""
+        b = self.b; t = self.top[0]; r = []
+        for c in chunks(b, t.off + 16, t.off + t.size):
+            if c.tag != 'modf': continue
+            count, _, rel = struct.unpack_from('<3I', b, c.off + 16); o = c.off + 32 + rel
+            for _ in range(count):
+                size, = struct.unpack_from('<I', b, o + 4); kind, node = struct.unpack_from('<2I', b, o + 0x30)
+                if kind == 2:
+                    bits, number = struct.unpack_from('<2H', b, o + 0x54)
+                    if bits & 1: r.append((node, 0x676C407400000000 | number << 7))
+                o += size
+        return r
+
+    def hidden(self):
+        """The numbers of the nodes whose mesh the game never shows, because it only makes such a texture."""
+        return {node for node, _ in self.ripples()}
+
     def offsets(self, m, guid):
         """One shape on one mesh -> what weight 1 adds to (position, normal, tangent) of every vertex."""
         if guid not in self.addr: return None
@@ -376,7 +394,7 @@ class Fsa:
         return r
 
 def write_obj(F, out, mtllib=None):
-    nodes = {}
+    nodes = {}; hidden = F.hidden()
     for n in F.nodes():
         if n['geometry']: nodes.setdefault(n['geometry'], []).append(n)
     base = 1; total = 0
@@ -384,6 +402,7 @@ def write_obj(F, out, mtllib=None):
     if mtllib: out.write('mtllib %s\n' % mtllib)
     for ao, names, meshes in F.objects():
         for node in nodes.get(ao.off, [None]):
+            if node and node['index'] in hidden: continue
             W = node['world'] if node else np.eye(4); label = node['name'] if node else (names or ['object'])[0]
             det = np.linalg.det(W[:3, :3]); N = np.linalg.inv(W[:3, :3]).T if abs(det) > 1e-12 else np.eye(3)
             for k, m in enumerate(meshes):
@@ -500,6 +519,34 @@ def surfaces(F):
         if ml.tag != 'ml__': continue
         for m in chunks(b, ml.off + 16, ml.off + ml.size):
             if m.tag == 'mats': r[m.off - ml.off] = (b[m.off + 0x14], b[m.off + 0x15], bool(b[m.off + 0x3C] & 1), struct.unpack_from('<4f', b, m.off + 0x50))
+    return r
+
+SURROUNDINGS = 0x676C407400000080                             # the picture of the surroundings that the game makes while it runs
+
+def shines(F):
+    """{offset inside ml__: opacity} of the clear films with a highlight, such as on eyes and lips: transparent, with the
+    surroundings as a texture, and lit by one light instruction (0x27) whose colour is a constant. Its 4th number is the opacity."""
+    b = F.b; r = {}; look = surfaces(F); keys = materials(F)
+    for ml in chunks(b, F.top[0].off + 16, F.top[0].off + F.top[0].size):
+        if ml.tag != 'ml__': continue
+        end = ml.off + ml.size
+        for off, k in keys.items():
+            if look[off][0] != 2 or SURROUNDINGS not in k: continue
+            m = ml.off + off; table = struct.unpack_from('<I', b, m + 0x20)[0]; p = m + 0xC0; loaded = {}; lit = []
+            while p + 12 <= min(m + table, end):
+                size, op = struct.unpack_from('<HH', b, p)
+                if op == 0x8C or size < 12: break             # 0x8C, the result, is the last one
+                if op == 2: loaded[b[p + 9]] = b[p + 8]       # register = constant
+                elif op == 0x27: lit.append(loaded.get(b[p + 10]))
+                elif b[p + size - 1] & 0x80: loaded.pop(b[p + size - 1], None)
+                p += size
+            if len(lit) != 1 or lit[0] is None: continue
+            for e in range(m + table, min(m + table + 320, end - 8), 8):
+                if not b[e] or b[e + 3] != 4: break
+                if b[e] == 5 and b[e + 2] == lit[0]:
+                    at = e + struct.unpack_from('<I', b, e + 4)[0]
+                    if at + 16 <= end: r[off] = struct.unpack_from('<f', b, at + 12)[0]
+                    break
     return r
 
 def save_texture(t, folder, dds=True):

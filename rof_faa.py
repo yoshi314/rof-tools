@@ -228,12 +228,18 @@ class Glb:
         f.write(struct.pack('<4sII', b'glTF', 2, 28 + len(js) + len(self.bin)) + struct.pack('<I4s', len(js), b'JSON') + js)
         f.write(struct.pack('<I4s', len(self.bin), b'BIN\0')); f.write(self.bin)
 
+# Water without a texture of its own: in the game it mirrors the surroundings. The opacity is the game's, the brightness and smoothness are chosen.
+WATER = dict(baseColorFactor=[.4, .4, .4, .85], metallicFactor=1, roughnessFactor=.05)
+
+# The film on eyes and lips: nearly black, with a sharp highlight. The colour and opacity are the game's; the smoothness is chosen for a highlight of about the same strength.
+SHINE = dict(metallicFactor=0, roughnessFactor=.24)
+
 def _materials(G, F, also):
     """{material offset: glTF index}. Colour and normal map are chosen as in rof_fsa.write_mtl: a guess."""
     known = {}; images = {}; out = {}; missing = set()
     for f in (F, *also):
         for k, t in textures(f).items(): known.setdefault(k, t)
-    look = rof_fsa.surfaces(F)
+    look = rof_fsa.surfaces(F); shine = rof_fsa.shines(F); ripples = {k for _, k in F.ripples()}
     def png(job):
         k, light = job; im = known[k].png()
         if im is None: return None
@@ -270,6 +276,9 @@ def _materials(G, F, also):
         if 'baseColorTexture' not in m['pbrMetallicRoughness']: m['pbrMetallicRoughness']['baseColorFactor'] = [min(max(c, 0), 1) for c in colour]
         if blend and 'baseColorTexture' not in m['pbrMetallicRoughness'] and any('@' in rof_fsa.texture_name(k) for k in keys if k and k not in known):
             m['pbrMetallicRoughness']['baseColorFactor'] = [1, 1, 1, 0]      # a shine that the game draws while it runs
+            if 0 < shine.get(off, 0) < 1 and all(k == rof_fsa.SURROUNDINGS or k in known and known[k].is_normal for k in keys if k):
+                m['pbrMetallicRoughness'] = dict(SHINE, baseColorFactor=[.05, .05, .05, round(shine[off], 4)])
+            if blend == 2 and ripples.intersection(keys) and all('@' in rof_fsa.texture_name(k) for k in keys if k): m['pbrMetallicRoughness'] = dict(WATER)
         G.j.setdefault('materials', []).append(m); out[off] = len(G.j['materials']) - 1
     return out, sorted(missing)
 
@@ -295,18 +304,20 @@ def add_model(G, F, also=(), parent=None, known=None):
     if not nodes: raise FsaError('the model has no nodes')
     base = len(J['nodes']); B = Body(nodes, base); again = (known or {}).get(id(F)); made = []
     mats, missing = ({}, []) if again else _materials(G, F, also); B.missing = missing; where = collections.defaultdict(list)
+    hidden = F.hidden(); unseen = collections.defaultdict(list)
     index = {n['index']: i for i, n in enumerate(nodes)}
     def put(d, L):
         T, Q, S = _trs((MIRROR @ L @ MIRROR)[None]); d.update(translation=T[0].tolist(), rotation=Q[0].tolist(), scale=S[0].tolist())
     for i, n in enumerate(nodes):
         d = dict(name=n['name']); put(d, n['local']); J['nodes'].append(d)
-        if n['geometry']: where[n['geometry']].append(i)
+        if n['geometry']: (unseen if n['index'] in hidden else where)[n['geometry']].append(i)
         if n['parent'] is None: B.roots.append(base + i); (J['scenes'][0]['nodes'] if parent is None else J['nodes'][parent].setdefault('children', [])).append(base + i)
         else: J['nodes'][base + n['parent']].setdefault('children', []).append(base + i)
     tris = 0; skins = {}; shapes = collections.defaultdict(list); morphed = B.morphed
     for D in F.morphs():
         if D['node'] in index: shapes[nodes[index[D['node']]]['geometry']] += [(D['name'], *x) for x in D['shapes']]
     for ao, names, meshes in F.objects():
+        if ao.off in unseen and ao.off not in where: continue
         pal = _palettes(F, ao); groups = {False: [], True: []}
         joints = sorted({index[j] for p in pal.values() for j in p})
         S = shapes.get(ao.off, [])

@@ -33,7 +33,7 @@ A tree of chunks: 4-letter tag (stored reversed), size, offset of the next chunk
 | `tree`, `objn` | Nodes and their names |
 | `ao__`, `mbdy` | Objects and meshes |
 | `bnpl`, `bnpi` | Bone lists for skinning |
-| `modf` | Blend shapes, or the procedural `meshWave` |
+| `modf` | Blend shapes, or water ripples (`meshWave`) |
 | `ml__` | Materials |
 | `AIF ` | Textures |
 | `AMF ` | The data buffers, addressed by a 16-byte identifier |
@@ -375,6 +375,32 @@ Language: files of type 0x10000000 have ids 0x00..., 0x10..., 0x20..., 0x30... f
 number % 8 gives the language, starting with Japanese at 1, or at 0 for numbers below 65,536 in files whose id has
 bit 0x10000. Other files hold one language each.
 
-## Not decoded
+## Water ripples (`meshWave`)
 
-`meshWave`.
+A record of kind 2 in `modf`, 112 bytes; blend shapes are kind 1. There are 75 in 53 models of `0000.bin`. The scripts here use only bit 0 at 0x54.
+
+| Offset | Type | Content |
+|---|---|---|
+| 0x10 | 32 bytes | Name |
+| 0x30 | u32 | Kind, 2 |
+| 0x34 | u32 | Node |
+| 0x40, 0x44 | u32 | Cells across and along; the grid has one point more each way |
+| 0x48 | float | Steepness: the upright part of the normal before it is scaled to length 1. Smaller is steeper |
+| 0x4C | float | Speed |
+| 0x50 | float | Damping |
+| 0x54 | u16 | Bit 0: draw the normals into a texture instead of moving the mesh. The game then hides the mesh, with the same mark that the script command `object_parts_show` sets. Bit 1: opposite edges are joined |
+| 0x56 | u16 | Number of that texture. The model's data refers to it as `(number + 0xCED880E8000000) << 7` |
+| 0x58 | float | Drops per second |
+| 0x5C, 0x60 | float | Smallest and largest drop, in thousandths |
+
+Two kinds of texture are made while the game runs. `gl@t_` with a ripple number (shifted by 7 bits, so number 3 is `gl@t_00000180`) is a ripple texture.
+`gl@t_00000080` is number 1, a picture of the surroundings with six sides (`CFieldCubeMapRenderTask`), usually 128 x 128 pixels. The large water surfaces use only these two.
+
+The shine on eyes and lips is a transparent material with a normal map and `gl@t_00000080`. Its shader program starts at 0xC0 of the material: u16 size, u16 instruction, 4 unused bytes, then
+registers. Instruction 2 loads a constant (number, register), 0x27 is the light, 0x8C the result. The table of constants (offset at 0x20) has 8 bytes each: type (5 is a colour), 0, number, 4,
+u32 offset from the entry. The colour that goes into 0x27 is (1, 1, 1, x), and x is taken as the opacity (0.05 to 0.35). The surroundings count for 0.04. This was worked out from the data, not from the program.
+
+The heights `h` start at 0. Every step of 1/60 s adds the drops that are due, each at a random point, then for every point
+`new = (2 h - before + speed / 60 * (sum of the 4 neighbours - 4 h)) / (1 + damping)`. The game runs 100 steps before it shows the model.
+Without bit 0, speed and drops are also divided by a size taken from the model; it was assumed to be 1. With that, a trial calculation for
+`WaterSurface` (32 x 48 cells, 7,200 x 11,200 units) gave heights of 0.12 units at most. This comes from the program's code and was not compared with the running game.

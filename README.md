@@ -321,7 +321,11 @@ for o in bpy.data.objects:
 - About 6% of texture references point to files that were not found (counted in the first part of each entry of `0000.bin`).
 - Text: capital letters in the decorative title font also stand for its small capitals. Control codes such as colours
   are left out unless you use `--codes`; the meaning of most is not known.
-- Not exported: the `meshWave` surface effect (75 models). Bone constraints (46, mostly sleeves) are left out too, but nothing is lost:
+- Not exported: `meshWave`, the game's water ripples (75 in 53 models). On the large water surfaces they move the surface by about a tenth of a unit
+  at most (calculated, see `FORMATS.md`), too little to see. Everywhere else the game draws them into a texture while it runs, and glTF cannot hold a texture that moves.
+  The small flat squares that carry these ripples (such as `NormalMapGenerator`) are hidden by the game, so the exports leave their mesh out and keep only the empty node.
+  Models and scenes exported before this was added still have the squares; hide them or export again to a new folder.
+- Bone constraints (46, mostly sleeves) are not exported either, but nothing is lost:
   the normal tracks of the same bones already hold their result, see `FORMATS.md`.
 - Scripts: under 1% of the lines in the listings are commands without a known name, but the meaning of many values is not known. Scripts can be read, not changed.
 - Scene paths: the direction in which a camera rolls is a guess, and so is the use of the 36 mm film width for the horizontal angle of view. Without `--models`, lights,
@@ -340,7 +344,10 @@ for o in bpy.data.objects:
 - Scenes with models: for 154 of 1,408 spoken lines the script
   does not say who speaks; they are only in the `.wav`. Nine lines have no voice file. One animation changes into the next
   at once, as in the game: no scene asks for blending. Parts of a model that the script hides separately stay visible.
-- A shine that the game draws while it runs, for example on eyes, is invisible.
+- The shine on eyes and lips is a thin, clear film with a sharp highlight. Its colour and opacity are the game's; the smoothness is chosen. You only see the highlight if there is light,
+  and without light the film makes eyes slightly darker. Its fine bumps are left out. A few other effects that the game draws while it runs, such as rings on water, are invisible.
+- Large water surfaces are smooth, grey, 85% opaque mirrors. In the game the water mirrors a picture of the surroundings that the game makes while it runs. The opacity is about
+  the game's; the brightness and smoothness are chosen, so change them as you like. A mirror needs something to reflect: without light and a background it looks dark.
 - The speed at which one mouth pose fades into the next is not proven.
 
 `FILETYPES.md` helps you recognise files. `FORMATS.md` describes the file formats.
