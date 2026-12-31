@@ -47,6 +47,25 @@ the program (0x1403b379b) then asks the graphics card for the sRGB version of th
 occurs, in 120 textures of `0000.bin` (mostly maps) and 8 or more of `0001.bin`. Among those is the high-resolution texture of Zephyr's hands; the normal
 one is stored without the flag. The export and the viewer do this conversion for PNG and `.glb`; a `.dds` file gets the sRGB format number instead.
 
+Normal maps have red to the right and green up, as in glTF; format 0x15 stores no blue. A material uses its first one. The vertex attribute `tangent` points up in the
+texture (towards smaller v), not to the right, and its w is the side. Roughly one in seven of the maps looks drawn with green down. Nothing in the files marks them, and
+the vertices are no different, so the game should show their relief the wrong way round too; the export does not change them.
+
+Each material also has a small shader program at 0xC0 (`gloss` in `rof_fsa.py`): instructions of u16 size, u16 number, 4 unused bytes, arguments; 0x8C is the last. The u32
+at 0x20 is the place of its constants, 8 bytes each: type, 0, number, 4, u32 distance to 4 floats. Registers are 0x80 and up. Known instructions:
+
+| Number | Meaning |
+|---|---|
+| 0x4E | read a texture: argument 6 is its place in the material's list, 9 the register |
+| 2, 3 | load constant of type 5 or 6: number, register |
+| 0x8A, 0x8B | multiply; multiply and add |
+| 0x27, 0x34 | the light, 0x34 for hair: argument 1 is the colour, 4 the ambient light, 7 the relief, 12 the colour of the highlight |
+
+Constant 0 of type 19 has the sharpness of the highlight as its 4th number, probably the exponent of the Blinn formula (the program has shader parts called `PixelNormalizedBlinn...`).
+In 700 models this gave the highlight of 99% of the materials with these lights. Not known: constant 0 of type 2 and the number behind arguments 15 and 17, which looks like a
+reflectance. Used directly as strength they made skin look like metal, so the export does not use them: it goes from 3% reflection for black to 50% for white.
+The surroundings (`gl@t_00000080`) are a texture that the game makes while it runs.
+
 Axes are left-handed; X is mirrored on export. A blend shape stores 20 bytes per vertex: position change
 (4 half floats, the 4th only repeats a base value), normal change, unused, tangent change (each 10:10:10 bits, /511).
 

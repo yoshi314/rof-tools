@@ -293,11 +293,12 @@ class Library:
         return '_'.join(['high' if high else 'wear', *map(str, items)]) if items else ''
 
     # ---- models ----
-    def build(self, n, wear='', archive=''):
-        """(Glb, Fsa, Body) of a model. wear: chosen clothes, see WEAR"""
+    def build(self, n, wear='', archive='', relief=False):
+        """(Glb, Fsa, Body) of a model. wear: chosen clothes, see WEAR; relief: with normal maps and shine"""
         item = self.items[n]
         F = read(item.paths[0], rof_fsa.Fsa)
         G = rof_faa.Glb()
+        G.relief = G.shine = relief
         clothes, things = self.worn(item, wear, archive) if wear else ([], [])
         body = rof_wear.add_model(G, F, self.textures_for(F, item, clothes), [(node, read(p, rof_fsa.Fsa)) for node, p in things], any(item.number == m[2] for m in rof_tables.HERO_MODELS))
         return G, F, body
@@ -311,11 +312,10 @@ class Library:
         return F, body, G.j['nodes'], s.getvalue(), [x for x in body.missing if '@' not in x]
 
     def save(self, n, m=None, wear='', archive=''):
-        """The .glb to keep, with animation m"""
-        if m is None:
-            return self.model(n, wear, archive)[3] if wear else self.model(n)[3]
-        G, F, body = self.build(n, wear, archive)
-        rof_faa.add_animations(G, F, body, [(os.path.splitext(os.path.basename(self.motions[m][0]))[0], self.animation_file(m))])
+        """The .glb to keep, with relief maps, shine and animation m"""
+        G, F, body = self.build(n, wear, archive, True)
+        if m is not None:
+            rof_faa.add_animations(G, F, body, [(os.path.splitext(os.path.basename(self.motions[m][0]))[0], self.animation_file(m))])
         s = io.BytesIO()
         G.save(s)
         return s.getvalue()

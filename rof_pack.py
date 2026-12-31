@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """List, or split out, the contents of P@CK packages in the Resonance of Fate (PC) archive.
 
-usage: rof_pack.py ARCHIVE --extract DIR [--type KIND...] [--normal-only]
+usage: rof_pack.py ARCHIVE --extract DIR [--type KIND...] [--normal-only] [--entries FIRST-LAST]
                                               unpack all files, or all files of these kinds
        rof_pack.py ARCHIVE ENTRY_ID [--unpack] [--extract DIR]
        rof_pack.py --file PACKAGE   [--unpack] [--extract DIR]
@@ -11,6 +11,7 @@ usage: rof_pack.py ARCHIVE --extract DIR [--type KIND...] [--normal-only]
        ... --names models.csv                 with --extract, --find or --identify: also show what a model shows
 Without ENTRY_ID, --extract always unpacks and writes DIR/ENTRY_ID/... for each entry. Files that are already there are kept, so
 you can stop it and run it again to continue. --normal-only leaves out the high-resolution versions in 0001.bin.
+--entries 52-61 extracts only the entries with these numbers.
 With --unpack, SLZ data is decompressed and packages found inside it are opened too.
 Without it, compressed records are written as stored (.slz). An entry that is one single file instead of a
 package (some sounds) is written as DIR/ENTRY_ID.bin. Many entries have several parts, one after the other: the first is
@@ -266,14 +267,14 @@ def index(archive):
     return _index(os.path.abspath(archive), s.st_size, s.st_mtime_ns)
 
 
-def all_entries(archive, normal_only=False):
-    """[(entry, file, offset, size)] of every entry that can be read, and {file name: entries that cannot}."""
+def all_entries(archive, normal_only=False, only=None):
+    """[(entry, file, offset, size)] of every entry that can be read, and {file name: entries that cannot}. only: a range of entries"""
     w = index(archive)
     d = os.path.dirname(os.path.abspath(archive))
     jobs, skipped = [], collections.Counter()
     for eid in range(1, R.RECORDS - 1):
         size, loc = w[3 * eid + 1], w[3 * eid + 2]
-        if not loc or not size or normal_only and loc >> 28:
+        if not loc or not size or normal_only and loc >> 28 or only and eid not in only:
             continue
         p = os.path.join(d, '%04d.bin' % (loc >> 28)) if loc >> 28 else archive
         off = (loc & 0xFFFFFFF) * R.SECTOR
@@ -333,13 +334,22 @@ def amount(size):
     return f'{size / 1e9:.1f} GB' if size >= 1e9 else f'{size / 1e6:.1f} MB'
 
 
+def entry_range(text):
+    first, _, last = text.partition('-')
+    if not (first.isdecimal() and (last or first).isdecimal() and int(first) <= int(last or first)):
+        raise argparse.ArgumentTypeError(f'{text} is not a range of entries such as 52-61')
+    return range(int(first), int(last or first) + 1)
+
+
 def quiet():
     signal.signal(signal.SIGINT, signal.SIG_IGN)                  # Ctrl+C is handled by the main process
 
 
-def extract_all(archive, out, wanted, normal_only, names=None):
+def extract_all(archive, out, wanted, normal_only, names=None, only=None):
     matcher(wanted)                                               # reports a wrong kind before the work starts
-    jobs, skipped = all_entries(archive, normal_only)
+    jobs, skipped = all_entries(archive, normal_only, only)
+    if only and not jobs and not skipped:
+        sys.exit('error: there are no such entries')
     count, size, kept, empty, bad, shown = collections.Counter(), 0, 0, 0, 0, time.time()
     stopped = ''
     with multiprocessing.Pool(min(4, os.cpu_count() or 1), quiet) as pool:
@@ -367,6 +377,8 @@ def extract_all(archive, out, wanted, normal_only, names=None):
         print(f'{empty} empty placeholder files left out')
     for name, n in skipped.items():
         print(f'{n} entries were not read: {name} is missing or incomplete', file=sys.stderr)
+    if only:
+        bad += sum(skipped.values())                              # these were asked for by number
     bad += write_listing(out, names)
     if stopped:
         sys.exit(stopped + '\nRun the same command again to continue')
@@ -593,6 +605,7 @@ def main():
     ap.add_argument('--find', metavar='KIND', nargs='+')
     ap.add_argument('--type', metavar='KIND', nargs='+', default=[], help='with --extract and no ENTRY_ID: only these kinds')
     ap.add_argument('--normal-only', action='store_true', help='with --extract and no ENTRY_ID: without the high-resolution versions')
+    ap.add_argument('--entries', metavar='FIRST-LAST', type=entry_range, help='with --extract and no ENTRY_ID: only these entries')
     ap.add_argument('--identify', metavar='PATH', nargs='+', help='files or folders that are already extracted')
     ap.add_argument('--types', action='store_true')
     ap.add_argument('--names', metavar='CSV', help='models.csv of rof_tables.py: show what each model shows')
@@ -603,17 +616,17 @@ def main():
         ap.error('--names needs --extract, --find or --identify')
     names = read_names(a.names) if a.names else None              # read first: a wrong file is reported before the work starts
     if a.identify:
-        if a.archive or a.file or a.extract or a.find or a.type or a.unpack or a.normal_only:
+        if a.archive or a.file or a.extract or a.find or a.type or a.unpack or a.normal_only or a.entries:
             ap.error('--identify takes only files and folders')
         return show_identity(a.identify, names or {}) > 0
     if a.find:
-        if not a.archive or a.entry is not None or a.file or a.extract:
+        if not a.archive or a.entry is not None or a.file or a.extract or a.entries:
             ap.error('--find only lists files. To write them: rof_pack.py 0000.bin --extract DIR --type KIND')
         return find(a.archive, a.find, names or {}) > 0
     if a.archive and a.entry is None and not a.file and a.extract:
-        return extract_all(a.archive, a.extract, a.type, a.normal_only, names) > 0
-    if a.type or a.normal_only:
-        ap.error('--type and --normal-only need ARCHIVE and --extract DIR, without ENTRY_ID')
+        return extract_all(a.archive, a.extract, a.type, a.normal_only, names, a.entries) > 0
+    if a.type or a.normal_only or a.entries:
+        ap.error('--type, --normal-only and --entries need ARCHIVE and --extract DIR, without ENTRY_ID')
     if a.file:
         b = map_file(a.file)
     elif a.archive and a.entry is not None:

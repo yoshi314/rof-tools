@@ -561,6 +561,40 @@ def shines(F):
                     break
     return r
 
+def gloss(F):
+    """{offset inside ml__: (colour, shininess)} of the materials with a highlight, from their shader program.
+    colour: factors to multiply, each a place in the material's list of textures or 3 numbers. shininess: the exponent of the Blinn
+    formula. Programs that do something else with the highlight are left out. How strong it is altogether is not known: the program
+    also has a reflectance and one more colour (constant 2) whose use was not found out."""
+    b = F.b; r = {}
+    for ml in chunks(b, F.top[0].off + 16, F.top[0].off + F.top[0].size):
+        if ml.tag != 'ml__': continue
+        mats = [m.off for m in chunks(b, ml.off + 16, ml.off + ml.size) if m.tag == 'mats']
+        for m, end in zip(mats, mats[1:] + [ml.off + ml.size]):
+            table = m + struct.unpack_from('<I', b, m + 0x20)[0]; const = {}; q = table; first = end
+            while q + 8 <= first and b[q]:                     # constants: type, 0, number, 4 (other values: not constant), offset
+                at = q + struct.unpack_from('<I', b, q + 4)[0]
+                if q < at < first: first = at
+                if b[q + 3] == 4 and at + 16 <= end: const[b[q], b[q + 2]] = struct.unpack_from('<4f', b, at)
+                q += 8
+            reg = {}; p = m + 0xC0                            # register -> factors of its colour; missing: unknown
+            while p + 12 <= min(table, end):
+                size, op = struct.unpack_from('<HH', b, p); a = b[p + 8:p + size]
+                if size < 12 or op == 0x8C: break
+                if op == 0x4E: reg[a[9]] = [a[6]]             # a texture
+                elif op in (2, 3):
+                    c = const.get((5 if op == 2 else 6, a[0])); reg[a[1]] = [c[:3]] if c else None
+                elif op == 0x87: reg[a[0]] = []               # the colour of the vertex, taken as white
+                elif op == 0x8A:                              # multiply up to four
+                    x = [reg.get(a[i]) for i in (0, 1, 3, 4) if a[i]]; reg[a[7]] = None if None in x else sum(x, [])
+                elif op in (0x27, 0x34) and len(a) >= 18:     # the light: Blinn, or Kajiya-Kay for hair
+                    colour = reg.get(a[12]); power = const.get((19, 0))
+                    if colour is not None and power and power[3] > 0: r[m - ml.off] = colour + [power[:3]], power[3]
+                    break
+                elif a[-1] & 0x80: reg.pop(a[-1], None)
+                p += size
+    return r
+
 def save_texture(t, folder, dds=True):
     """Write a texture; returns the name to refer to. Existing files are kept."""
     im = t.png(); name = t.name + ('.dds' if im is None else '.png')

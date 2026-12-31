@@ -98,7 +98,7 @@ python3 rof_pack.py 0000.bin --extract out/small --type image data --normal-only
 ```
 
 Leave out `--type` to extract all files: `python3 rof_pack.py 0000.bin --extract out/all`. This needs about 21 GB, and 110 GB more if
-`0001.bin` is there. `--normal-only` leaves out the high-resolution versions in `0001.bin`. The kinds are listed in step 1.
+`0001.bin` is there. `--normal-only` leaves out the high-resolution versions in `0001.bin`. `--entries 52-61` extracts only the entries with these numbers. The kinds are listed in step 1.
 
 Each entry gets its own folder, for example `out/scripts/10404/`, and the files are always unpacked. If you stop the command, run it
 again to continue: files that are already there are kept. Empty placeholders are left out.
@@ -160,8 +160,17 @@ python3 viewer/rof_view.py out/all
 If you extracted before without some of these kinds or without names, run the second command again: files that are there are kept, and `files.csv` is written anew.
 
 Open the address that it prints, http://127.0.0.1:8000, and stop the viewer with Ctrl+C. `--port` changes the last number. For a first look a few entries are
-enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer with `out`. For the heroes extract entries 52 to 61: 52 to 60 are their models, 61 has their clothes
-(100052 to 100061 in high resolution).
+enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer with `out`. For the heroes extract entries 52 to 61: 52 to 60 are their models, 61 has their clothes.
+
+The viewer lists high-resolution models only if they were extracted, and `--normal-only` leaves them out. You do not need all of `0001.bin`. This extracts the heroes and their
+clothes (5 GB) to a folder of their own, because the viewer does not notice folders added inside `out/all`. Then tick "high-resolution versions" in the viewer:
+
+```sh
+./extract_heroes.sh
+python3 viewer/rof_view.py out/all out/high --scenes out/scenes
+```
+
+`./extract_heroes.sh --normal` takes the normal resolution instead (to `out/heroes`), without `0001.bin`. Both take another folder as an argument. You can stop it and run it again to continue.
 
 - Search by name, number or entry. Copies of a file are shown once. The names come from `files.csv`; to use a newer `models.csv`, add `--names out/names/models.csv`.
 - Left mouse button: turn. Wheel: zoom. Right button: move. Double-click: turn around this point, useful in maps.
@@ -177,6 +186,9 @@ enough: extract them to `out/22005`, `out/10404` and so on, and start the viewer
   20 to 100 MB for a scene). "heroes in high resolution" below a scene works with and without chosen clothes; it needs `0001.bin` beside `0000.bin`, and its folders are called `high_...`.
   You can delete all these folders at any time. The choice is forgotten when you reload the page. This needs entry 61 and `0000.bin` (`--archive` if it is somewhere else).
 - "Save as .glb" saves the model that you see, with its clothes and the chosen animation, for Blender and other programs.
+  Relief maps (normal maps) and shine are in the file, although the viewer itself does not show them. `rof_faa.py` puts them in with `--relief` and `--shine`.
+  Reflections need something to reflect: in Blender choose Material Preview, or add lights or a picture of surroundings (World) for Rendered. The game makes its own
+  picture of the surroundings while it runs, so there is none in its files. Where a surface shines and how sharply comes from the game, how strongly is an estimate.
 - "Save as .blend" makes a Blender file of the same, with the textures inside. The button is there if Blender is installed. If the viewer does not find it, start it
   with `--blender` and the path of the program. Points without a mesh are hidden in the file; Alt+H in Blender shows them. Older Blender versions than yours cannot always open it.
 - "Pictures" has the files with textures only and the PNG files: logos, loading screens, menu graphics, tutorial pages and the heroes' clothes. Most textures are inside
@@ -598,7 +610,9 @@ for o in bpy.data.objects:
 ## Known limits
 
 - Models with clothes and animations, a weapon and a map were opened in Blender 5.0 and looked right. Cutscenes were checked with separate test code only.
-- A model's surface settings are simplified to one colour texture. Which texture that is, is a guess. Holes, transparency and one-sided surfaces are
+- Shine (`--shine`, "Save as .glb", "Save as .blend"): the strength is an estimate, because the game's formula was not found. If something shines too much or too little in
+  Blender, change "IOR" of its material. Hair has an ordinary highlight instead of the game's stretched one. Scene and map exports have neither shine nor relief.
+- Apart from that, a model's surface settings are simplified to one colour texture. Which texture that is, is a guess. Holes, transparency and one-sided surfaces are
   exported. Light beams and flames, which the game adds to the picture, become transparent surfaces, because glTF has nothing closer.
 - About 6% of texture references point to files that were not found (counted in the first part of each entry of `0000.bin`).
 - Text: capital letters in the decorative title font also stand for its small capitals. Control codes such as colours

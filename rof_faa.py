@@ -18,6 +18,8 @@ usage: rof_faa.py FILE.faa...                 summary
        ... --voice V.bin... [--table ENTRY20.bin]
                                               also add an animation that speaks the voice file V (see
                                               rof_voice.py); the table adds the line's expression
+       ... --relief                           also put in the relief maps (normal maps). The file gets larger
+       ... --shine                            also put in the highlights and how much each surface reflects
 FILE and M must be unpacked (rof_pack.py --unpack does that). Needs numpy; Pillow for textures.
 """
 import argparse, collections, concurrent.futures, io, json, os, struct, sys
@@ -213,6 +215,7 @@ def usable(track):
     return (track.target, track.role) in ((5, 4), (6, EULER), (6, 9), (7, 13))
 
 class Glb:
+    relief = shine = False                                    # also put the normal maps in; the highlights and how much a surface reflects
     def __init__(self):
         self.j = dict(asset=dict(version='2.0', generator='rof_faa.py'), scene=0, scenes=[dict(nodes=[])], nodes=[], meshes=[],
                       buffers=[{}], bufferViews=[], accessors=[]); self.bin = bytearray()
@@ -247,16 +250,48 @@ def _materials(G, F, also):
     def png(job):
         k, light = job; im = known[k].png()
         if im is None: return None
+        if known[k].is_normal:                                 # red is right and green is up, as in glTF; some formats have no blue
+            from PIL import Image
+            v = np.asarray(im.convert('RGB'), np.float32)[..., :2] / 127.5 - 1; l = np.sqrt((v * v).sum(-1, keepdims=True)); v = v / np.maximum(l, 1)
+            v = np.concatenate([v, np.sqrt(np.maximum(1 - (v * v).sum(-1, keepdims=True), 0))], -1); im = Image.fromarray(np.rint((v + 1) * 127.5).astype(np.uint8), 'RGB')
         if light:                                              # light that is added: glTF only has transparency, so dark becomes clear
             from PIL import Image
             a = np.asarray(im.convert('RGBA'), np.float32); v = a[..., :3].max(-1, keepdims=True)
             im = Image.fromarray(np.concatenate([a[..., :3] * 255 / np.maximum(v, 1), v * a[..., 3:] / 255], -1).round().clip(0, 255).astype(np.uint8), 'RGBA')
         s = io.BytesIO(); im.save(s, 'PNG', compress_level=1 if im.width * im.height > 1 << 21 else 6); return s.getvalue()
-    used = {}
+    used = {}; bumps = {}
     for off, keys in materials(F).items():                     # the first colour texture of every material
         k = next((k for k in keys if k and k in known and known[k].faces == 1 and not known[k].is_normal), None)
-        if k: used[k, look[off][0] == 1] = 1
+        if not k: continue
+        used[k, look[off][0] == 1] = 1
+        if G.relief: bumps[off] = next((k for k in keys if k and k in known and known[k].faces == 1 and known[k].is_normal), None)
+        if bumps.get(off): used[bumps[off], False] = 1
     with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool: ready = dict(zip(used, pool.map(png, used)))
+    def polish(m, keys, factors, power):
+        """The highlight of rof_fsa.gloss. Where it is, its colour and its sharpness come from the game. The strength is a choice: black
+        reflects 3 % like cloth or skin, white 50 % like metal. glTF counts the reflection from the refractive index, so the index
+        stands for the strongest place of the texture. The roughness follows from the exponent of the Blinn formula."""
+        from PIL import Image
+        m['pbrMetallicRoughness']['roughnessFactor'] = round((2 / (power + 2)) ** .25, 4); key = tuple(keys[x] if isinstance(x, int) else x for x in factors)
+        if not any(isinstance(x, int) for x in factors): return    # the same everywhere
+        if key not in shiny:
+            shiny[key] = None; colour = np.ones((1, 1, 3), np.float32); size = None; name = ''
+            for x in factors:
+                if not isinstance(x, int): colour = colour * np.array(x, np.float32); continue
+                t = known.get(keys[x]) if x < len(keys) else None; im = t.png() if t and t.faces == 1 and not t.is_normal else None
+                if im is None: return
+                name = name or t.name; size = size or im.size; colour = colour * (np.asarray(im.convert('RGB').resize(size), np.float32) / 255)
+            colour = np.clip(colour, 0, 1); light = colour.max(-1, keepdims=True); colour = .03 + .47 * light * colour
+            top = float(np.percentile(colour.max(-1), 99.5)); v = np.clip(colour / top, 0, 1)
+            v = np.where(v <= .0031308, v * 12.92, 1.055 * np.maximum(v, 1e-9) ** (1 / 2.4) - .055); s = io.BytesIO()   # the texture of glTF is sRGB
+            Image.fromarray(np.rint(v * 255).astype(np.uint8), 'RGB').save(s, 'PNG', compress_level=1 if size[0] * size[1] > 1 << 21 else 6); v = G.view(s.getvalue())
+            G.j.setdefault('images', []).append(dict(bufferView=v, mimeType='image/png', name=name + '_shine')); G.j.setdefault('textures', []).append(dict(source=len(G.j['images']) - 1))
+            shiny[key] = top ** .5, len(G.j['textures']) - 1
+        if not shiny[key]: return
+        root, i = shiny[key]
+        m['extensions'] = dict(KHR_materials_ior=dict(ior=round((1 + root) / (1 - root), 4)), KHR_materials_specular=dict(specularColorTexture=dict(index=i)))
+        G.j['extensionsUsed'] = sorted({*G.j.get('extensionsUsed', ()), 'KHR_materials_ior', 'KHR_materials_specular'})
+    glosses = rof_fsa.gloss(F) if G.shine else {}; shiny = {}
     def image(*job):
         k = job
         if k not in images:
@@ -275,6 +310,9 @@ def _materials(G, F, also):
             if t.faces > 1 or t.is_normal or 'baseColorTexture' in m['pbrMetallicRoughness']: continue
             i = image(k, blend == 1)
             if i is not None: m['pbrMetallicRoughness']['baseColorTexture'] = dict(index=i)
+        i = image(bumps[off], False) if bumps.get(off) else None
+        if i is not None: m['normalTexture'] = dict(index=i)
+        if off in glosses and blend != 1: polish(m, keys, *glosses[off])
         if blend: m['alphaMode'] = 'BLEND'
         elif holes: m['alphaMode'] = 'MASK'
         if 'baseColorTexture' not in m['pbrMetallicRoughness']: m['pbrMetallicRoughness']['baseColorFactor'] = [min(max(c, 0), 1) for c in colour]
@@ -376,9 +414,9 @@ def add_model(G, F, also=(), parent=None, known=None):
     if known is not None and not again: known[id(F)] = made, tris
     B.tris = tris; B.shapes = [x[1] for v in shapes.values() for x in v]; return B
 
-def write_glb(F, anims, out, also=(), fps=60., voices=(), put=None):
-    """anims: [(name, Faa)]; put: used instead of add_model. Returns statistics."""
-    G = Glb(); body = (put or add_model)(G, F, also); info = add_animations(G, F, body, anims, fps, voices)
+def write_glb(F, anims, out, also=(), fps=60., voices=(), put=None, relief=False, shine=False):
+    """anims: [(name, Faa)]; put: used instead of add_model; relief: with normal maps; shine: with highlights. Returns statistics."""
+    G = Glb(); G.relief = relief; G.shine = shine; body = (put or add_model)(G, F, also); info = add_animations(G, F, body, anims, fps, voices)
     G.save(out)
     return body.tris, body.missing, info, body.shapes
 
@@ -439,6 +477,7 @@ def main():
     p = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1])
     p.add_argument('files', nargs='*'); p.add_argument('--tracks', action='store_true')
     p.add_argument('--model'); p.add_argument('--glb'); p.add_argument('--also', nargs='+', default=[]); p.add_argument('--fps', type=float, default=60.)
+    p.add_argument('--relief', action='store_true'); p.add_argument('--shine', action='store_true')
     p.add_argument('--voice', nargs='+', default=[]); p.add_argument('--table')
     p.add_argument('--wear', metavar='ITEMS'); p.add_argument('--archive'); p.add_argument('--high', action='store_true')
     a = p.parse_args()
@@ -447,6 +486,7 @@ def main():
     if bool(a.wear) != bool(a.archive): p.error('--wear and --archive go together')
     if bool(a.model or a.wear) != bool(a.glb): p.error('--model or --wear, and --glb go together')
     if not a.files and not a.glb: p.error('no files given')
+    if (a.relief or a.shine) and not a.glb: p.error('--relief and --shine need --glb')
     if a.voice and not a.glb: p.error('--voice needs --glb')
     if a.table and not a.voice: p.error('--table needs --voice')
     if not a.fps > 0: p.error('--fps must be above 0')
@@ -469,7 +509,7 @@ def main():
         if a.table:
             with open(a.table, 'rb') as f: table = f.read()
         voices = [(os.path.splitext(os.path.basename(n))[0], rof_voice.read(n, table)) for n in a.voice]
-        s = io.BytesIO(); tris, missing, info, shapes = write_glb(F, A, s, also, a.fps, voices, put)
+        s = io.BytesIO(); tris, missing, info, shapes = write_glb(F, A, s, also, a.fps, voices, put, a.relief, a.shine)
         with open(a.glb, 'xb') as f: f.write(s.getvalue())             # never overwrites
         print('%s: %d triangles' % (a.glb, tris))
         if shapes: print('  %d shapes: %s' % (len(shapes), ', '.join(shapes)))
